@@ -195,3 +195,37 @@ def test_multiprocesser_error_handling():
                 pattern_a='img_a_*.tif',
                 pattern_b='img_b_*.tif'
             )
+
+
+def _record_rayon_worker(args):
+    file_a, _, idx = args
+    val = os.environ.get("RAYON_NUM_THREADS", "")
+    pathlib.Path(file_a.parent, f"rayon_{idx}.txt").write_text(val, encoding="utf-8")
+
+
+def test_multiprocesser_caps_and_restores_rayon_threads(tmp_path, monkeypatch):
+    """Test Multiprocesser.run with n_cpus > 1 caps RAYON_NUM_THREADS in workers and restores env."""
+    for i in range(2):
+        (tmp_path / f"img_a_{i}.tif").touch()
+        (tmp_path / f"img_b_{i}.tif").touch()
+
+    mp = Multiprocesser(
+        data_dir=tmp_path,
+        pattern_a="img_a_*.tif",
+        pattern_b="img_b_*.tif",
+    )
+    expected_cap = str(max(1, (os.cpu_count() or 1) // 2))
+
+    # Case 1: RAYON_NUM_THREADS initially unset
+    monkeypatch.delenv("RAYON_NUM_THREADS", raising=False)
+    mp.run(_record_rayon_worker, n_cpus=2)
+    assert "RAYON_NUM_THREADS" not in os.environ
+    for i in range(2):
+        assert (tmp_path / f"rayon_{i}.txt").read_text(encoding="utf-8") == expected_cap
+
+    # Case 2: RAYON_NUM_THREADS initially set to a smaller value (1)
+    monkeypatch.setenv("RAYON_NUM_THREADS", "1")
+    mp.run(_record_rayon_worker, n_cpus=2)
+    assert os.environ.get("RAYON_NUM_THREADS") == "1"
+    for i in range(2):
+        assert (tmp_path / f"rayon_{i}.txt").read_text(encoding="utf-8") == "1"

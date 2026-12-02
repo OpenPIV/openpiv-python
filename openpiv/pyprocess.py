@@ -1180,10 +1180,21 @@ def extended_search_area_piv(
         mask = np.broadcast_to(mask, aa.shape)
         aa *= mask
 
-    corr = fft_correlate_images(aa, bb,
-                                correlation_method=correlation_method,
-                                normalized_correlation=normalized_correlation,
-                                backend=backend)
+        corr = fft_correlate_images(
+            aa, bb,
+            correlation_method=correlation_method,
+            normalized_correlation=False,
+            backend=backend,
+        )
+        if normalized_correlation:
+            corr = corr / (corr.shape[-2] * corr.shape[-1])
+    else:
+        corr = fft_correlate_images(
+            aa, bb,
+            correlation_method=correlation_method,
+            normalized_correlation=normalized_correlation,
+            backend=backend,
+        )
     if use_vectorized is True:
         u, v = vectorized_correlation_to_displacements(corr, n_rows, n_cols,
                                            subpixel_method=subpixel_method)

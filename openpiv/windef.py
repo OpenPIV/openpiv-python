@@ -345,7 +345,9 @@ def piv(settings: "PIVSettings"):
     task.run(func=worker, n_cpus=n_cpus)
 
 
-def create_deformation_field(frame, x, y, u, v, interpolation_order=3):
+def create_deformation_field(
+    frame, x, y, u, v, interpolation_order=3, return_meshgrid=True
+):
     """
     Deform an image by window deformation where a new grid is defined based
     on the grid and displacements of the previous pass and pixel values are
@@ -394,15 +396,11 @@ def create_deformation_field(frame, x, y, u, v, interpolation_order=3):
     ip2 = RectBivariateSpline(y1, x1, v, kx=interpolation_order, ky=interpolation_order)
     vt = ip2(side_y, side_x)
 
-    x, y = np.meshgrid(side_x, side_y)
+    if return_meshgrid:
+        x, y = np.meshgrid(side_x, side_y)
+        return x, y, ut, vt
 
-    # plt.figure()
-    # plt.quiver(x1,y1,u,-v,color='r')
-    # plt.quiver(x,y,ut,-vt)
-    # plt.gca().invert_yaxis()
-    # plt.show()
-
-    return x, y, ut, vt
+    return side_x, side_y, ut, vt
 
 
 def deform_windows(
@@ -449,15 +447,15 @@ def deform_windows(
     """
 
     frame = frame.astype(np.float32)
-    x, y, ut, vt = create_deformation_field(
-        frame, x, y, u, v, interpolation_order=interpolation_order2
+    side_x, side_y, ut, vt = create_deformation_field(
+        frame, x, y, u, v, interpolation_order=interpolation_order2, return_meshgrid=False
     )
     frame_def = scn.map_coordinates(
         frame,
         (
             (
-                y - vt,
-                x + ut,
+                side_y[:, None] - vt,
+                side_x[None, :] + ut,
             )
         ),
         order=interpolation_order,
@@ -466,7 +464,7 @@ def deform_windows(
 
     if debugging:
         plt.figure()
-        plt.quiver(x, y, ut, vt)
+        plt.quiver(side_x, side_y, ut, vt)
         plt.title("new, x,y, ut,vt")
         plt.show()
 
@@ -700,8 +698,10 @@ def multipass_img_deform(
     # splits the onto both frames, takes more effort due to additional
     # interpolation however should deliver better results
 
-    old_frame_a = frame_a.copy()
-    old_frame_b = frame_b.copy()
+    if settings.show_all_plots:
+        if settings.deformation_method == "symmetric":
+            old_frame_a = frame_a.copy()
+        old_frame_b = frame_b.copy()
 
     # Image deformation has to occur in image coordinates
     # therefore we need to convert the results of the
@@ -710,16 +710,20 @@ def multipass_img_deform(
 
     if settings.deformation_method == "symmetric":
         # this one is doing the image deformation (see above)
-        x_new, y_new, ut, vt = create_deformation_field(frame_a, x, y, u_pre, v_pre)
+        side_x, side_y, ut, vt = create_deformation_field(
+            frame_a, x, y, u_pre, v_pre, return_meshgrid=False
+        )
+        half_ut = ut * 0.5
+        half_vt = vt * 0.5
         frame_a = scn.map_coordinates(
             frame_a,
-            ((y_new - vt / 2, x_new - ut / 2)),
+            ((side_y[:, None] - half_vt, side_x[None, :] - half_ut)),
             order=settings.interpolation_order,
             mode="nearest",
         )
         frame_b = scn.map_coordinates(
             frame_b,
-            ((y_new + vt / 2, x_new + ut / 2)),
+            ((side_y[:, None] + half_vt, side_x[None, :] + half_ut)),
             order=settings.interpolation_order,
             mode="nearest",
         )
