@@ -436,3 +436,28 @@ def test_correlation_to_displacement():
     assert np.sign(u_multi[0]) == np.sign(u_multi[0])  # Same sign for first map
     assert np.sign(u_multi[1]) != np.sign(v_multi[1])  # Different signs for second map
     assert u_multi[2] == 0 and v_multi[2] == 0  # Zero displacement for third map
+
+
+def test_fft_correlate_images_auto_uses_rust_when_available(monkeypatch):
+    """Verify fft_correlate_images(backend='auto') dispatches to openpiv_rust when HAS_RUST is True."""
+    import openpiv.pyprocess as pyp
+
+    rng = np.random.default_rng(0)
+    a = rng.random((4, 16, 16))
+    b = rng.random((4, 16, 16))
+
+    called = {"circular": False}
+
+    class DummyRust:
+        @staticmethod
+        def fft_correlate_circular(win_a, win_b, normalized_correlation=True):
+            called["circular"] = True
+            return np.zeros_like(win_a)
+
+    monkeypatch.setattr(pyp, "HAS_RUST", True)
+    monkeypatch.setattr(pyp, "openpiv_rust", DummyRust, raising=False)
+
+    out = fft_correlate_images(a, b, correlation_method="circular", backend="auto")
+    assert called["circular"] is True
+    assert out.shape == (4, 16, 16)
+

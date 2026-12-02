@@ -740,7 +740,7 @@ def fft_correlate_images(
     image_b: np.ndarray,
     correlation_method: str="circular",
     normalized_correlation: bool=True,
-    backend: str="scipy",
+    backend: str="auto",
     conj: Callable=np.conj,
     rfft2 = rfft2_,
     irfft2 = irfft2_,
@@ -768,21 +768,39 @@ def fft_correlate_images(
         [default: True].
 
     backend : string
-        'scipy' (default) or 'rust' (multithreaded 2D RealFFT via openpiv_rust)
+        'auto' (default, uses openpiv_rust when available), 'rust', or 'scipy'
     
     workers : int, optional
         number of worker threads for scipy.fft (default: None for single thread,
         pass -1 for all CPU cores)
     """
-    if backend == "rust" or correlation_method in ("circular_rust", "rust"):
+    if backend not in ("auto", "rust", "scipy", "python"):
+        raise ValueError(
+            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
+        )
+
+    use_default_scipy_funcs = (
+        conj is np.conj
+        and rfft2 is rfft2_
+        and irfft2 is irfft2_
+        and fftshift is fftshift_
+        and workers is None
+    )
+    use_rust = (
+        backend == "rust"
+        or correlation_method in ("circular_rust", "rust")
+        or (backend == "auto" and HAS_RUST and use_default_scipy_funcs)
+    )
+
+    if use_rust:
         if not HAS_RUST:
             raise ImportError(
                 "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
             )
-        if normalized_correlation:
-            image_a = normalize_intensity(image_a)
-            image_b = normalize_intensity(image_b)
         if correlation_method == "linear":
+            if normalized_correlation:
+                image_a = normalize_intensity(image_a)
+                image_b = normalize_intensity(image_b)
             corr = openpiv_rust.fft_correlate_linear(
                 np.ascontiguousarray(image_b, dtype=np.float64),
                 np.ascontiguousarray(image_a, dtype=np.float64),
@@ -798,11 +816,15 @@ def fft_correlate_images(
             if normalized_correlation:
                 corr = corr / (corr.shape[-2] * corr.shape[-1])
             return corr
-        return openpiv_rust.fft_correlate_circular(
-            np.ascontiguousarray(image_a, dtype=np.float64),
-            np.ascontiguousarray(image_b, dtype=np.float64),
-            normalized_correlation=normalized_correlation,
-        )
+        if correlation_method in ("circular", "circular_rust", "rust"):
+            if normalized_correlation:
+                image_a = normalize_intensity(image_a)
+                image_b = normalize_intensity(image_b)
+            return openpiv_rust.fft_correlate_circular(
+                np.ascontiguousarray(image_a, dtype=np.float64),
+                np.ascontiguousarray(image_b, dtype=np.float64),
+                normalized_correlation=normalized_correlation,
+            )
 
     if normalized_correlation:
         # remove mean, divide by standard deviation

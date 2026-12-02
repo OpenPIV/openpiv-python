@@ -158,3 +158,4 @@ def test_rust_backend_missing_raises_importerror(image_pair, monkeypatch):
     assert u.shape == (3, 3)
     assert not np.isnan(u).all()
 
+
