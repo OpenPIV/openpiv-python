@@ -57,8 +57,39 @@ jobs:
           source .venv/bin/activate
           maturin develop --manifest-path crates/openpiv_rust/Cargo.toml --release
 
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path crates/openpiv_rust/Cargo.toml
+
       - name: Run tests (Rust backend active)
         run: .venv/bin/pytest openpiv/test -v
+
+  lint:
+    name: Lint (Ruff & Clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install ruff
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python ruff
+
+      - name: Run ruff check
+        run: .venv/bin/ruff check openpiv
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run cargo clippy
+        run: cargo clippy --manifest-path crates/openpiv_rust/Cargo.toml -- -D warnings
 
   security-audit:
     name: Security & Vulnerability Audit

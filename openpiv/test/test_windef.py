@@ -33,7 +33,8 @@ shift_u, shift_v, threshold = test_process.SHIFT_U, test_process.SHIFT_V, \
 
 
 # circular cross correlation
-def test_first_pass_circ():
+def test_first_pass_circ(tmp_path):
+    tmp_file = tmp_path / 'tmp.txt'
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=RuntimeWarning, 
                                message="Mean of empty slice")
@@ -53,12 +54,12 @@ def test_first_pass_circ():
         assert np.allclose(u, shift_u, atol=threshold)
         assert np.allclose(v, shift_v, atol=threshold)
         
-        save('tmp.txt',x,y,u,v)
+        save(tmp_file, x, y, u, v)
     
     # Outside the warning suppression block
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        display_vector_field('tmp.txt')
+        display_vector_field(tmp_file)
 
 
 def test_multi_pass_circ():
@@ -132,12 +133,12 @@ def test_first_pass_lin():
     assert np.allclose(v, shift_v, atol=threshold)
 
 
-def test_save_plot():
+def test_save_plot(tmp_path):
     """ Test save plot """
 
     settings = windef.PIVSettings()
     settings.save_plot = True
-    settings.save_path = settings.filepath_images.parent.parent / "test"
+    settings.save_path = tmp_path
     windef.piv(settings)
 
     save_path_string = \
@@ -149,13 +150,13 @@ def test_save_plot():
     assert png_file.exists()
 
 
-def test_invert_and_piv():
+def test_invert_and_piv(tmp_path):
     """ Test windef.piv with invert option """
 
     settings = windef.PIVSettings()
     # Folder with the images to process
     settings.filepath_images = pathlib.Path(__file__).parent / '../data/test1'
-    settings.save_path = pathlib.Path('.')
+    settings.save_path = tmp_path
     # Root name of the output Folder for Result Files
     settings.save_folder_suffix = 'test'
     # Format and Image Sequence
@@ -223,7 +224,7 @@ def test_multi_pass_lin():
     # the second condition is to check if the multipass is done.
     # It need's a little numerical inaccuracy.
 
-def test_simple_multipass():
+def test_simple_multipass(tmp_path):
     """ Test simple multipass """
     settings = windef.PIVSettings()
     settings.windowsizes = (64,)
@@ -240,8 +241,9 @@ def test_simple_multipass():
         settings,
     )
     
-    save('tmp.txt', x, y, u, v)
-    display_vector_field('tmp.txt')
+    tmp_file = tmp_path / 'tmp.txt'
+    save(tmp_file, x, y, u, v)
+    display_vector_field(tmp_file)
         
     # print("simple multipass\n")
     # print(x,y,u,v,mask)
@@ -276,7 +278,7 @@ def test_simple_multipass():
 
 
 @pytest.mark.show_plots
-def test_simple_rectangular_window():
+def test_simple_rectangular_window(tmp_path):
     """ Test simple multipass """
     print('test simple pass with rectangular windows')
 
@@ -328,6 +330,7 @@ def test_simple_rectangular_window():
 
     settings.show_all_plots = False
     settings.show_plot = True
+    settings.save_path = tmp_path
 
     windef.piv(settings)
     

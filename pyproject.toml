@@ -50,7 +50,20 @@ Repository = "https://github.com/OpenPIV/openpiv-python"
 dev = [
   "pytest>=7.4.3",
   "maturin>=1.5.0",
+  "ruff>=0.9.0",
 ]
+
+[tool.ruff]
+target-version = "py311"
+extend-exclude = [
+  "openpiv/test/test_validation.ipynb",
+]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.ruff.lint.per-file-ignores]
+"openpiv/tools.py" = ["F821"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["openpiv"]
