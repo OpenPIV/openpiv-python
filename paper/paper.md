@@ -59,11 +59,14 @@ res = meshfree_multipass_piv(
 
 We benchmarked three-pass `meshfree_multipass_piv` against three-pass regular-grid `windef` (`64 -> 32 -> 16` px, 50% overlap, static mask enabled, pure Python/SciPy backend, median of 5 runs after warm-up) in `benchmarks/benchmark_meshfree_vs_grid.py`:
 
-| Flow Case | Multigrid Runtime (ms) | Mesh-Free Runtime (ms) | Multigrid RMSE (Overall / Dense / Sparse, px) | Mesh-Free Native RMSE (Overall / Dense / Sparse, px) |
-| :--- | :---: | :---: | :---: | :---: |
-| Cylinder Wake | 157.6 | **119.6** | 0.894 (1.031 / 0.871) | **0.383** (**0.304** / **0.423**) |
-| High-DR Jet | 147.0 | **124.3** | 0.270 (0.233 / 0.283) | **0.109** (**0.123** / **0.073**) |
-| High-Swirl Vortex | 148.6 | **146.3** | 0.271 (0.118 / 1.070) | **0.110** (**0.034** / **0.474**) |
+| Metric | Cylinder Wake | High-DR Jet | High-Swirl Vortex |
+| :--- | :---: | :---: | :---: |
+| Multigrid time (ms) | 157.6 | 147.0 | 148.6 |
+| Mesh-Free time (ms) | **119.6** | **124.3** | **146.3** |
+| Multigrid overall RMSE (px) | 0.894 | 0.270 | 0.271 |
+| Mesh-Free overall RMSE (px) | **0.383** | **0.109** | **0.110** |
+| Multigrid Dense / Sparse (px) | 1.031 / 0.871 | 0.233 / 0.283 | 0.118 / 1.070 |
+| Mesh-Free Dense / Sparse (px) | **0.304 / 0.423** | **0.123 / 0.073** | **0.034 / 0.474** |
 
 ![Cylinder wake with dense surface-released wake and sparse high-speed free stream: regular-grid multi-grid vs. adaptive mesh-free PIV.](figures/cylinder_dense_wake_comparison.png)
 
