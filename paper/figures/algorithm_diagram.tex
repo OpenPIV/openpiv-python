@@ -1,0 +1,70 @@
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, fit, backgrounds, calc}
+
+\begin{document}
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  >=Stealth,
+  node distance=7mm and 9mm,
+  box/.style={
+    rectangle, rounded corners=4pt, draw=blue!55!black, thick,
+    fill=blue!5, align=center, minimum height=12mm, text width=36mm, inner sep=5pt
+  },
+  fastbox/.style={
+    rectangle, rounded corners=4pt, draw=teal!60!black, thick,
+    fill=teal!6, align=center, minimum height=12mm, text width=38mm, inner sep=5pt
+  },
+  loopbox/.style={
+    rectangle, rounded corners=4pt, draw=orange!70!black, thick,
+    fill=orange!7, align=center, minimum height=11mm, text width=44mm, inner sep=5pt
+  },
+  iobox/.style={
+    rectangle, rounded corners=2pt, draw=gray!60!black, thick,
+    fill=gray!10, align=center, minimum height=9mm, text width=28mm, inner sep=4pt
+  },
+  arrow/.style={->, thick, draw=black!75},
+  dashedarrow/.style={->, thick, dashed, draw=orange!70!black},
+  lbl/.style={font=\sffamily\scriptsize\itshape, text=black!75}
+]
+
+% Inputs
+\node[iobox] (inA) {\textbf{Frame $I_a$}\\(and optional Mask)};
+\node[iobox, below=14mm of inA] (inB) {\textbf{Frame $I_b$}\\(second exposure)};
+
+% Stage 1
+\node[box, right=10mm of inA] (s1) {\textbf{1. Particle Detection}\\{\scriptsize \texttt{detect\_particles} (once)}\\{\scriptsize LoG/Gaussian + local max}\\{\scriptsize $\rightarrow \{(y_i, x_i)\}$}};
+
+% Stage 2
+\node[box, right=10mm of s1] (s2) {\textbf{2. $k$-NN Density Sizing}\\{\scriptsize \texttt{place\_adaptive\_seeds}}\\{\scriptsize $R_k = d_k(x,y)$, $W \approx 2R_k$}\\{\scriptsize Poisson-disk thinning ($\Delta r \ge 0.5W$)}};
+
+% Stage 3 (Bucketed FFT)
+\node[fastbox, right=10mm of s2] (s3) {\textbf{3. Bucketed FFT-PIV}\\{\scriptsize \texttt{meshfree\_fft\_piv}}\\{\scriptsize Gaussian-apodized $(N_W,W,W)$}\\{\scriptsize Batched FFT + subpixel + SNR}};
+
+% Stage 4 (Validation)
+\node[box, below=12mm of s3] (s4) {\textbf{4. $k$-NN Validation}\\{\scriptsize \texttt{knn\_median\_validation}}\\{\scriptsize Normalized median test}\\{\scriptsize over $k=8$ spatial neighbors}};
+
+% Stage 5 (Deformation loop)
+\node[loopbox, left=14mm of s4] (s5) {\textbf{5. Coarse-Grid RBF Deformation}\\{\scriptsize \texttt{\_deform\_frame\_b} ($16\text{ px}$ grid)}\\{\scriptsize \texttt{RBFInterpolator} + bilinear upsample}\\{\scriptsize Bicubic \texttt{map\_coordinates} warp of $I_b$}};
+
+% Output
+\node[iobox, right=10mm of s4, text width=34mm] (out) {\textbf{Unstructured Output}\\{\scriptsize $(x, y, u, v, \text{SNR}, W, R_k)$}\\{\scriptsize Optional: \texttt{interpolate\_to\_grid}}};
+
+% Arrows
+\draw[arrow] (inA) -- (s1);
+\draw[arrow] (s1) -- node[above, lbl] {centroids} (s2);
+\draw[arrow] (s2) -- node[above, lbl] {buckets $\{16..64\}$} (s3);
+\draw[arrow] (inB.east) -- ++(4mm,0) |- ($(s3.south west)+(-2mm,-3mm)$) -| (s3.south);
+\draw[arrow] (s3) -- node[right, lbl] {raw $(u,v)$} (s4);
+\draw[arrow] (s4) -- node[above, lbl] {final pass} (out);
+\draw[dashedarrow] (s4) -- node[above, lbl] {Pass $m < M$} (s5);
+\draw[dashedarrow] (s5.north) -- node[left, lbl] {warped $I_b'$, $k: 14 \to 8$} ($(s2.south)+(0,-2mm)$) -- (s2.south);
+
+% Background grouping for multi-pass core
+\begin{scope}[on background layer]
+  \node[fit=(s2)(s3)(s4)(s5), draw=black!25, dashed, rounded corners=6pt, fill=gray!3, inner sep=6pt, label={[font=\sffamily\scriptsize\bfseries, text=black!60]above:Multi-Pass Adaptive Loop ($k = 14 \rightarrow 8$)}] {};
+\end{scope}
+
+\end{tikzpicture}
+\end{document}

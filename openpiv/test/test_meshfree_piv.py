@@ -1,14 +1,14 @@
-"""Unit tests for density-adaptive Voronoi FFT-PIV."""
+"""Unit tests for density-adaptive mesh-free FFT-PIV."""
 
 import numpy as np
 
-from openpiv.voronoi_piv import (
+from openpiv.meshfree_piv import (
     detect_particles,
     interpolate_to_grid,
     knn_median_validation,
     place_adaptive_seeds,
-    voronoi_fft_piv,
-    voronoi_multipass_piv,
+    meshfree_fft_piv,
+    meshfree_multipass_piv,
 )
 
 
@@ -43,18 +43,18 @@ def test_detect_and_seed_respects_mask():
     assert not np.any(mask[np.rint(centers[:, 0]).astype(int), np.rint(centers[:, 1]).astype(int)])
 
 
-def test_voronoi_fft_piv_uniform_shift():
+def test_meshfree_fft_piv_uniform_shift():
     fa, fb = _make_uniform_shift_pair(dx=3.2, dy=-1.7)
-    res = voronoi_fft_piv(fa, fb, target_particles=10, backend="scipy")
+    res = meshfree_fft_piv(fa, fb, target_particles=10, backend="scipy")
     valid = ~res["invalid"]
     assert valid.mean() > 0.9
     assert np.isclose(np.median(res["u"][valid]), 3.2, atol=0.25)
     assert np.isclose(np.median(res["v"][valid]), -1.7, atol=0.25)
 
 
-def test_voronoi_multipass_and_grid_projection():
+def test_meshfree_multipass_and_grid_projection():
     fa, fb = _make_uniform_shift_pair(dx=4.5, dy=2.3)
-    res = voronoi_multipass_piv(fa, fb, backend="scipy")
+    res = meshfree_multipass_piv(fa, fb, backend="scipy")
     valid = ~res["invalid"]
     assert valid.mean() > 0.9
     assert np.isclose(np.median(res["u"][valid]), 4.5, atol=0.25)

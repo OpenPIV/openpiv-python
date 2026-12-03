@@ -1,4 +1,4 @@
-"""Density-adaptive mesh-free (Voronoi-seeded) FFT-PIV prototype."""
+"""Density-adaptive mesh-free FFT-PIV prototype."""
 
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ def _deform_frame_b(
     return warped, u_dense, v_dense
 
 
-def voronoi_fft_piv(
+def meshfree_fft_piv(
     frame_a: np.ndarray,
     frame_b: np.ndarray,
     target_particles: int = 10,
@@ -237,7 +237,7 @@ def voronoi_fft_piv(
     particles: np.ndarray | None = None,
     backend: str = "auto",
 ) -> dict:
-    """Run single-pass density-adaptive Voronoi-seeded FFT-PIV on an image pair."""
+    """Run single-pass density-adaptive density-adaptive mesh-free FFT-PIV on an image pair."""
     fa = np.asarray(frame_a, dtype=np.float64)
     fb = np.asarray(frame_b, dtype=np.float64)
 
@@ -304,7 +304,7 @@ def voronoi_fft_piv(
     }
 
 
-def voronoi_multipass_piv(
+def meshfree_multipass_piv(
     frame_a: np.ndarray,
     frame_b: np.ndarray,
     target_particles_schedule: Sequence[int] = (14, 8),
@@ -314,12 +314,12 @@ def voronoi_multipass_piv(
     mask: np.ndarray | None = None,
     backend: str = "auto",
 ) -> dict:
-    """Multi-pass Voronoi FFT-PIV with RBF-based image deformation between passes."""
+    """Multi-pass density-adaptive mesh-free FFT-PIV with RBF-based image deformation between passes."""
     fa = np.asarray(frame_a, dtype=np.float64)
     fb = np.asarray(frame_b, dtype=np.float64)
 
     particles = detect_particles(fa, mask=mask)
-    res = voronoi_fft_piv(
+    res = meshfree_fft_piv(
         fa,
         fb,
         target_particles=target_particles_schedule[0],
@@ -336,7 +336,7 @@ def voronoi_multipass_piv(
         fb_warped, u_dense, v_dense = _deform_frame_b(
             fb, res["x"][valid], res["y"][valid], res["u"][valid], res["v"][valid]
         )
-        res = voronoi_fft_piv(
+        res = meshfree_fft_piv(
             fa,
             fb_warped,
             target_particles=target_p,

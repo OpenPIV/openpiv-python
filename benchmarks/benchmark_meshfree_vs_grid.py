@@ -1,4 +1,4 @@
-"""Multi-case benchmark: 2-pass Voronoi FFT-PIV vs 2-pass Regular-Grid PIV."""
+"""Multi-case benchmark: 2-pass Density-Adaptive Mesh-Free FFT-PIV vs 2-pass Regular-Grid PIV."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from openpiv import filters, pyprocess, validation, windef
-from openpiv.voronoi_piv import interpolate_to_grid, voronoi_multipass_piv
+from openpiv.meshfree_piv import interpolate_to_grid, meshfree_multipass_piv
 
 
 def render_particles(
@@ -211,7 +211,7 @@ def save_comparison_figure(
     axes[1].set_ylim(fa.shape[0], 0)
     axes[1].set_xlabel("x (px)")
 
-    # Panel 3: Density-adaptive mesh-free ("Voronoi") 2-pass colored by window size
+    # Panel 3: Density-adaptive mesh-free 2-pass colored by window size
     axes[2].imshow(fa, cmap="gray_r", origin="upper", alpha=0.25)
     qv = axes[2].quiver(
         res["x"][valid_v],
@@ -261,7 +261,7 @@ def main():
         p95_g = np.percentile(err_g[valid_g], 95) if np.any(valid_g) else np.nan
 
         t0 = time.perf_counter()
-        res = voronoi_multipass_piv(fa, fb, mask=mask)
+        res = meshfree_multipass_piv(fa, fb, mask=mask)
         t_vor = time.perf_counter() - t0
         valid_v = (~res["invalid"]) & np.isfinite(res["u"]) & np.isfinite(res["v"])
         ut_v, vt_v = vel_fn(res["x"], res["y"])
@@ -281,7 +281,7 @@ def main():
             f"valid={100*valid_g[fluid_g].mean():5.1f}% | RMSE={rmse_g:.3f} px | P95={p95_g:.3f} px"
         )
         print(
-            f"  Voronoi 2-pass:       {t_vor*1000:6.1f} ms | vecs={res['x'].size:4d} | "
+            f"  Mesh-Free 2-pass:       {t_vor*1000:6.1f} ms | vecs={res['x'].size:4d} | "
             f"valid={100*valid_v.mean():5.1f}% | Native RMSE={rmse_v:.3f} px (P95={p95_v:.3f}) | "
             f"RBF-on-Grid RMSE={rmse_vg:.3f} px"
         )

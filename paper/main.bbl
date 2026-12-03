@@ -1,0 +1,67 @@
+\begin{thebibliography}{1}
+\expandafter\ifx\csname url\endcsname\relax
+  \def\url#1{\texttt{#1}}\fi
+\expandafter\ifx\csname urlprefix\endcsname\relax\def\urlprefix{URL }\fi
+\expandafter\ifx\csname href\endcsname\relax
+  \def\href#1#2{#2} \def\path#1{#1}\fi
+
+\bibitem{scarano2002iterative}
+F.~Scarano, Iterative image deformation methods in {PIV}, Measurement Science
+  and Technology 13~(1) (2002) R1--R19.
+\newblock \href {https://doi.org/10.1088/0957-0233/13/1/201}
+  {\path{doi:10.1088/0957-0233/13/1/201}}.
+
+\bibitem{wereley2001second}
+S.~T. Wereley, C.~D. Meinhart, Second-order accurate particle image
+  velocimetry, Experiments in Fluids 31 (2001) 258--268.
+\newblock \href {https://doi.org/10.1007/s003480100281}
+  {\path{doi:10.1007/s003480100281}}.
+
+\bibitem{keane1990optimization}
+R.~D. Keane, R.~J. Adrian, Optimization of particle image velocimeters. {Part
+  I}: Double pulsed systems, Measurement Science and Technology 1~(11) (1990)
+  1202--1215.
+\newblock \href {https://doi.org/10.1088/0957-0233/1/11/013}
+  {\path{doi:10.1088/0957-0233/1/11/013}}.
+
+\bibitem{lourenco1998meshfree}
+L.~Louren\c{c}o, A.~Krothapalli, Mesh-free, second order accurate algorithm for
+  {PIV} processing, in: Proceedings of the International Conference on Optical
+  Technology and Image Processing in Fluid, Thermal and Combustion Flow
+  (VSJ-SPIE98), Yokohama, Japan, 1998, p. 224, paper AB079.
+
+\bibitem{lourenco2000trueresolution}
+L.~Louren\c{c}o, True resolution {PIV}: A mesh-free second order accurate
+  algorithm, in: Proceedings of the 10th International Symposium on
+  Applications of Laser Techniques to Fluid Mechanics, Lisbon, Portugal, 2000.
+
+\bibitem{karri2009robust}
+S.~Karri, J.~Charonko, P.~P. Vlachos, Robust wall gradient estimation using
+  radial basis functions and proper orthogonal decomposition ({POD}) for
+  particle image velocimetry ({PIV}) measured fields, Measurement Science and
+  Technology 20~(4) (2009) 045401.
+\newblock \href {https://doi.org/10.1088/0957-0233/20/4/045401}
+  {\path{doi:10.1088/0957-0233/20/4/045401}}.
+
+\bibitem{casa2013radial}
+L.~D.~C. Casa, P.~S. Krueger, Radial basis function interpolation of
+  unstructured, three-dimensional, volumetric particle tracking velocimetry
+  data, Measurement Science and Technology 24~(6) (2013) 065304.
+\newblock \href {https://doi.org/10.1088/0957-0233/24/6/065304}
+  {\path{doi:10.1088/0957-0233/24/6/065304}}.
+
+\bibitem{openpiv_zenodo}
+A.~Liberzon, D.~Lasagna, M.~Aubert, P.~Bachant, {OpenPIV Contributors},
+  \href{https://github.com/OpenPIV/openpiv-python}{{OpenPIV/openpiv-python}:
+  Open-source particle image velocimetry in python} (2026).
+\newblock \href {https://doi.org/10.5281/zenodo.593157}
+  {\path{doi:10.5281/zenodo.593157}}.
+\newline\urlprefix\url{https://github.com/OpenPIV/openpiv-python}
+
+\bibitem{westerweel2005universal}
+J.~Westerweel, F.~Scarano, Universal outlier detection for {PIV} data,
+  Experiments in Fluids 39 (2005) 1096--1100.
+\newblock \href {https://doi.org/10.1007/s00348-005-0016-6}
+  {\path{doi:10.1007/s00348-005-0016-6}}.
+
+\end{thebibliography}
