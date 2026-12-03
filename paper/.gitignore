@@ -1,0 +1,10 @@
+*.aux
+*.log
+*.bbl
+*.blg
+*.out
+*.pdf
+*.spl
+*.synctex.gz
+jats/
+.DS_Store
