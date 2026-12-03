@@ -786,10 +786,18 @@ def fft_correlate_images(
         and fftshift is fftshift_
         and workers is None
     )
+    even_circular_width = (
+        correlation_method != "circular" or image_a.shape[-1] % 2 == 0
+    )
     use_rust = (
         backend == "rust"
         or correlation_method in ("circular_rust", "rust")
-        or (backend == "auto" and HAS_RUST and use_default_scipy_funcs)
+        or (
+            backend == "auto"
+            and HAS_RUST
+            and use_default_scipy_funcs
+            and even_circular_width
+        )
     )
 
     if use_rust:

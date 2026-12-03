@@ -77,3 +77,31 @@ def test_knn_median_validation_flags_outlier():
     inv = knn_median_validation(x, y, u, v, k=6)
     assert inv[12]
     assert inv.sum() == 1
+
+
+def test_masked_glare_does_not_suppress_particle_detection():
+    fa, _ = _make_uniform_shift_pair()
+    mask = np.zeros(fa.shape, dtype=bool)
+    mask[96:160, 96:160] = True
+    fa[mask] = 1e6  # extreme glare inside masked region
+    pts = detect_particles(fa, mask=mask)
+    assert len(pts) > 100
+    assert not np.any(mask[pts[:, 0].astype(int), pts[:, 1].astype(int)])
+
+
+def test_schedule_mismatch_and_sparse_edge_cases():
+    fa, fb = _make_uniform_shift_pair()
+    try:
+        meshfree_multipass_piv(fa, fb, target_particles_schedule=(16, 8), buckets_schedule=((32,),))
+        assert False, "Expected ValueError for mismatched schedule lengths"
+    except ValueError:
+        pass
+
+    inv_small = knn_median_validation(np.array([0.0, 1.0]), np.array([0.0, 0.0]), np.array([1.0, np.nan]), np.array([0.0, 0.0]))
+    assert np.array_equal(inv_small, np.array([False, True]))
+
+    gy, gx = np.meshgrid(np.linspace(0, 10, 4), np.linspace(0, 10, 4), indexing="ij")
+    ug, vg = interpolate_to_grid(
+        np.array([0.0, 5.0]), np.array([0.0, 0.0]), np.array([2.0, 2.0]), np.array([1.0, 1.0]), gx, gy
+    )
+    assert np.allclose(ug, 2.0) and np.allclose(vg, 1.0)

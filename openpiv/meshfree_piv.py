@@ -21,13 +21,19 @@ def detect_particles(
 ) -> np.ndarray:
     """Detect particle centers (row, col) via smoothed local maxima."""
     img = np.asarray(frame, dtype=np.float64)
+    if mask is not None:
+        mask_bool = np.asarray(mask, dtype=bool)
+        img = np.where(mask_bool, 0.0, img)
+    else:
+        mask_bool = None
     smooth = gaussian_filter(img, sigma=sigma)
-    bg = np.median(smooth)
-    peak_thresh = bg + threshold_rel * max(smooth.max() - bg, 1e-12)
+    valid_vals = smooth[~mask_bool] if mask_bool is not None and np.any(~mask_bool) else smooth
+    bg = np.median(valid_vals)
+    peak_thresh = bg + threshold_rel * max(valid_vals.max() - bg, 1e-12)
     local_max = smooth == maximum_filter(smooth, size=2 * min_distance + 1)
     hits = local_max & (smooth > peak_thresh)
-    if mask is not None:
-        hits &= ~np.asarray(mask, dtype=bool)
+    if mask_bool is not None:
+        hits &= ~mask_bool
     rows, cols = np.nonzero(hits)
     return np.column_stack((rows, cols)).astype(np.float64)
 
@@ -52,6 +58,12 @@ def place_adaptive_seeds(
     h, w = image_shape
     buckets_arr = np.asarray(sorted(buckets), dtype=np.int32)
     min_win, max_win = int(buckets_arr[0]), int(buckets_arr[-1])
+
+    if mask is not None and len(particles_yx) > 0:
+        mask_bool = np.asarray(mask, dtype=bool)
+        py_i = np.clip(np.rint(particles_yx[:, 0]).astype(np.int64), 0, h - 1)
+        px_i = np.clip(np.rint(particles_yx[:, 1]).astype(np.int64), 0, w - 1)
+        particles_yx = particles_yx[~mask_bool[py_i, px_i]]
 
     if len(particles_yx) < target_particles:
         raise ValueError(
@@ -87,6 +99,7 @@ def place_adaptive_seeds(
         & (candidates[:, 0] + half <= h)
         & (candidates[:, 1] - half >= 0)
         & (candidates[:, 1] + half <= w)
+        & (2.0 * r_k <= max_win * 1.05)
     )
     candidates = candidates[in_bounds]
     cand_wins = cand_wins[in_bounds]
@@ -166,7 +179,7 @@ def knn_median_validation(
     pts = np.column_stack((x, y))
     k_eff = min(k + 1, len(pts))
     if k_eff <= 2:
-        return np.zeros(len(pts), dtype=bool)
+        return np.isnan(u) | np.isnan(v)
 
     tree = cKDTree(pts)
     _, nn_idx = tree.query(pts, k=k_eff)
@@ -196,6 +209,13 @@ def interpolate_to_grid(
     valid = np.isfinite(u) & np.isfinite(v)
     pts = np.column_stack((x[valid], y[valid]))
     vals = np.column_stack((u[valid], v[valid]))
+    if len(pts) == 0:
+        raise ValueError("No finite vectors available for grid interpolation.")
+    if len(pts) < 3 or np.linalg.matrix_rank(pts - pts[0]) < 2:
+        tree = cKDTree(pts)
+        q_pts = np.column_stack((grid_x.ravel(), grid_y.ravel()))
+        _, nn = tree.query(q_pts)
+        return vals[nn, 0].reshape(grid_x.shape), vals[nn, 1].reshape(grid_y.shape)
     k_eff = min(neighbors, len(pts))
     rbf = RBFInterpolator(
         pts, vals, neighbors=k_eff, kernel="thin_plate_spline", smoothing=smoothing
@@ -273,6 +293,10 @@ def meshfree_fft_piv(
     """Run single-pass density-adaptive mesh-free FFT-PIV on an image pair."""
     fa = np.asarray(frame_a, dtype=np.float64)
     fb = np.asarray(frame_b, dtype=np.float64)
+    if mask is not None:
+        mask_bool = np.asarray(mask, dtype=bool)
+        fa = np.where(mask_bool, 0.0, fa)
+        fb = np.where(mask_bool, 0.0, fb)
 
     if particles is None:
         particles = detect_particles(fa, mask=mask)
@@ -354,8 +378,22 @@ def meshfree_multipass_piv(
     backend: str = "auto",
 ) -> dict:
     """Multi-pass density-adaptive mesh-free FFT-PIV with RBF image deformation."""
+    if len(target_particles_schedule) == 0 or len(target_particles_schedule) != len(
+        buckets_schedule
+    ):
+        raise ValueError(
+            "target_particles_schedule and buckets_schedule must be non-empty and of equal length."
+        )
     fa = np.asarray(frame_a, dtype=np.float64)
     fb = np.asarray(frame_b, dtype=np.float64)
+    if mask is not None:
+        mask_bool = np.asarray(mask, dtype=bool)
+        fa = np.where(mask_bool, 0.0, fa)
+        fb = np.where(mask_bool, 0.0, fb)
+    if mask is not None:
+        mask_bool = np.asarray(mask, dtype=bool)
+        fa = np.where(mask_bool, 0.0, fa)
+        fb = np.where(mask_bool, 0.0, fb)
 
     particles = detect_particles(fa, mask=mask)
     res = meshfree_fft_piv(
@@ -372,6 +410,8 @@ def meshfree_multipass_piv(
 
     for target_p, buckets in zip(target_particles_schedule[1:], buckets_schedule[1:]):
         valid = (~res["invalid"]) & np.isfinite(res["u"]) & np.isfinite(res["v"])
+        if np.sum(valid) == 0:
+            break
         fb_warped, u_dense, v_dense = _deform_frame_b(
             fb, res["x"][valid], res["y"][valid], res["u"][valid], res["v"][valid]
         )

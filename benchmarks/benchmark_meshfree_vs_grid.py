@@ -171,10 +171,17 @@ def run_multigrid_3pass(fa, fb, mask=None):
     settings.sig2noise_mask = 2
     settings.subpixel_method = "gaussian"
     settings.use_vectorized = False
+    settings.backend = "scipy"
+    if mask is not None:
+        settings.static_mask = mask
 
     x, y, u, v, _ = windef.first_pass(fa, fb, settings)
     for it in (1, 2):
         m = validation.local_median_val(u, v, u_threshold=2.0, v_threshold=2.0, size=1)
+        if mask is not None:
+            iy = np.clip(np.rint(y).astype(np.int64), 0, fa.shape[0] - 1)
+            ix = np.clip(np.rint(x).astype(np.int64), 0, fa.shape[1] - 1)
+            m = m | mask[iy, ix]
         u, v = filters.replace_outliers(
             u, v, flags=m, method="localmean", max_iter=3, kernel_size=2
         )
@@ -272,6 +279,18 @@ def save_comparison_figure(
     plt.close(fig)
 
 
+def _time_median(fn, n_repeats: int = 5):
+    """Run one warm-up call, then return (last_result, median_seconds)."""
+    fn()
+    times = []
+    out = None
+    for _ in range(n_repeats):
+        t0 = time.perf_counter()
+        out = fn()
+        times.append(time.perf_counter() - t0)
+    return out, float(np.median(times))
+
+
 def main():
     out_dir = os.path.join(os.path.dirname(__file__), "output")
     os.makedirs(out_dir, exist_ok=True)
@@ -282,9 +301,9 @@ def main():
     ):
         name, fa, fb, vel_fn, mask, is_dense_fn = builder()
 
-        t0 = time.perf_counter()
-        xg, yg, ug, vg, valid_g, fluid_g = run_multigrid_3pass(fa, fb, mask=mask)
-        t_grid = time.perf_counter() - t0
+        (xg, yg, ug, vg, valid_g, fluid_g), t_grid = _time_median(
+            lambda: run_multigrid_3pass(fa, fb, mask=mask)
+        )
         ut_g, vt_g = vel_fn(xg, yg)
         err_g = np.hypot(ug - ut_g, vg - vt_g)
         dense_g = is_dense_fn(xg, yg)
@@ -292,9 +311,9 @@ def main():
         rmse_gd = np.sqrt(np.mean(err_g[valid_g & dense_g] ** 2))
         rmse_gs = np.sqrt(np.mean(err_g[valid_g & (~dense_g)] ** 2))
 
-        t0 = time.perf_counter()
-        res = meshfree_multipass_piv(fa, fb, mask=mask)
-        t_mf = time.perf_counter() - t0
+        res, t_mf = _time_median(
+            lambda: meshfree_multipass_piv(fa, fb, mask=mask, backend="scipy")
+        )
         valid_m = (~res["invalid"]) & np.isfinite(res["u"]) & np.isfinite(res["v"])
         ut_m, vt_m = vel_fn(res["x"], res["y"])
         err_m = np.hypot(res["u"] - ut_m, res["v"] - vt_m)

@@ -36,7 +36,7 @@
 \maketitle
 
 \begin{abstract}
-Conventional Particle Image Velocimetry (PIV) evaluates displacements on a rigid Cartesian grid, typically using hierarchical multigrid window deformation (e.g., $64 \to 32 \to 16\text{ px}$) to accommodate large velocity dynamic ranges. While multigrid refinement handles large displacements in Pass~1, its final uniform-size pass remains vulnerable when flows exhibit \emph{both} high velocity dynamic range and strong spatial variations in seeding density, such as a densely seeded near-wake behind a cylinder surrounded by a fast, sparsely seeded freestream. Early mesh-free PIV algorithms addressed adaptive interrogation conceptually, yet saw limited adoption due to the high cost of unstructured correlation and dense field reconstruction. In this paper, we present an open-source implementation of \emph{three-pass density-adaptive mesh-free FFT-PIV} (\texttt{openpiv.meshfree\_piv}) inside \texttt{openpiv-python}. By decoupling \emph{where} interrogation centers are placed (via a $k$-nearest-neighbor particle-density field and flow-feature spacing) from \emph{how} correlations are computed (via smoothly weighted circular-like Gaussian sub-windows grouped into power-of-two FFT batches), the solver matches the large-displacement capture range of multigrid PIV in Pass~1 ($\{48,64\}\text{ px}$) while guaranteeing $\ge k$ particles per window in later passes ($\{16,24,32,48,64\}\text{ px}$). On $512 \times 512$ synthetic benchmarks combining high dynamic range ($0$--$15\text{ px/frame}$) with $10\times$--$12\times$ seeding-density contrasts, three-pass mesh-free PIV runs faster than three-pass multigrid \texttt{windef} ($165$--$190\text{ ms}$ vs.\ $169$--$200\text{ ms}$) while reducing overall native velocity RMSE by $2.6\times$--$3.0\times$ (and up to $4.1\times$ in the dense cylinder wake). We present the software architecture, illustrative benchmarks, impact, limitations, and practical guidance on when mesh-free PIV should \emph{not} be used.
+Conventional Particle Image Velocimetry (PIV) evaluates displacements on a rigid Cartesian grid, typically using hierarchical multigrid window deformation (e.g., $64 \to 32 \to 16\text{ px}$) to accommodate large velocity dynamic ranges. While multigrid refinement handles large displacements in Pass~1, its final uniform-size pass remains vulnerable when flows exhibit \emph{both} high velocity dynamic range and strong spatial variations in seeding density, such as a densely seeded near-wake behind a cylinder surrounded by a fast, sparsely seeded freestream. Early mesh-free PIV algorithms addressed adaptive interrogation conceptually, yet saw limited adoption due to the high cost of unstructured correlation and dense field reconstruction. In this paper, we present an open-source implementation of \emph{three-pass density-adaptive mesh-free FFT-PIV} (\texttt{openpiv.meshfree\_piv}) inside \texttt{openpiv-python}. By decoupling \emph{where} interrogation centers are placed (via a $k$-nearest-neighbor particle-density field and flow-feature spacing) from \emph{how} correlations are computed (via smoothly weighted circular-like Gaussian sub-windows grouped into power-of-two FFT batches), the solver matches the large-displacement capture range of multigrid PIV in Pass~1 ($\{48,64\}\text{ px}$) while guaranteeing $\ge k$ particles per window in later passes ($\{16,24,32,48,64\}\text{ px}$). On $512 \times 512$ synthetic benchmarks combining high dynamic range ($0$--$15\text{ px/frame}$) with $10\times$--$12\times$ seeding-density contrasts, three-pass mesh-free PIV runs faster than three-pass multigrid \texttt{windef} ($120$--$146\text{ ms}$ vs.\ $147$--$158\text{ ms}$, median of 5 runs) while reducing overall native velocity RMSE by $2.3\times$--$2.5\times$ (and up to $3.4\times$ in the dense cylinder wake). We present the software architecture, illustrative benchmarks, impact, limitations, and practical guidance on when mesh-free PIV should \emph{not} be used.
 \end{abstract}
 
 \noindent\textbf{Keywords:} Particle Image Velocimetry; Mesh-free PIV; Multigrid window deformation; Adaptive resolution; OpenPIV; Radial Basis Functions
@@ -97,7 +97,7 @@ A key architectural insight of \texttt{openpiv.meshfree\_piv} is separating \emp
   \label{fig:algo}
 \end{figure}
 
-Initial profiling of a naive prototype ($512 \times 512$ image) revealed a $753\text{ ms}$ runtime dominated by two non-correlation overheads: evaluating \texttt{RBFInterpolator} at all $262{,}144$ pixels during deformation ($70\%$), and repeated \texttt{detect\_particles} calls plus dynamic list-to-array conversions in the thinning loop ($20\%$). Evaluating RBF on a $16\text{ px}$ coarse grid followed by bilinear upsampling, preallocating the thinning buffer, and reusing $I_a$ particle centroids across passes reduced total three-pass runtime to $165$--$190\text{ ms}$, which remains faster than three-pass regular-grid \texttt{windef} ($169$--$200\text{ ms}$) even with flow-feature gradient adaptation enabled.
+Initial profiling of a naive prototype ($512 \times 512$ image) revealed a $753\text{ ms}$ runtime dominated by two non-correlation overheads: evaluating \texttt{RBFInterpolator} at all $262{,}144$ pixels during deformation ($70\%$), and repeated \texttt{detect\_particles} calls plus dynamic list-to-array conversions in the thinning loop ($20\%$). Evaluating RBF on a $16\text{ px}$ coarse grid followed by bilinear upsampling, preallocating the thinning buffer, and reusing $I_a$ particle centroids across passes reduced total three-pass runtime to $120$--$146\text{ ms}$, which remains faster than three-pass regular-grid \texttt{windef} ($147$--$158\text{ ms}$) even with flow-feature gradient adaptation enabled.
 
 \subsection{Software functionalities}
 The \texttt{openpiv.meshfree\_piv} module exposes both single-pass (\texttt{meshfree\_fft\_piv}) and multi-pass (\texttt{meshfree\_multipass\_piv}) Python APIs, along with mesh-free validation (\texttt{knn\_median\_validation}) and grid projection (\texttt{interpolate\_to\_grid}):
@@ -142,9 +142,9 @@ To evaluate performance reproducibly without requiring new laboratory hardware, 
 \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
  & Multigrid & Mesh-Free & Multigrid & Mesh-Free & Multigrid & Mesh-Free \\
 \midrule
-Cylinder Wake & $199.9$ & $\mathbf{189.8}$ & $3880$ ($97.9\%$) & $403$ ($97.0\%$) & $0.863$ ($1.046 / 0.831$) & $\mathbf{0.294}$ ($\mathbf{0.255} / \mathbf{0.313}$) \\
-High-DR Jet & $169.3$ & $\mathbf{166.7}$ & $3969$ ($98.7\%$) & $524$ ($98.9\%$) & $0.270$ ($0.233 / 0.283$) & $\mathbf{0.090}$ ($\mathbf{0.106} / \mathbf{0.053}$) \\
-High-Swirl Vortex & $168.5$ & $\mathbf{165.3}$ & $3969$ ($99.9\%$) & $579$ ($99.3\%$) & $0.271$ ($0.118 / 1.070$) & $\mathbf{0.103}$ ($\mathbf{0.031} / \mathbf{0.461}$) \\
+Cylinder Wake & $157.6$ & $\mathbf{119.6}$ & $3880$ ($97.8\%$) & $370$ ($95.7\%$) & $0.894$ ($1.031 / 0.871$) & $\mathbf{0.383}$ ($\mathbf{0.304} / \mathbf{0.423}$) \\
+High-DR Jet & $147.0$ & $\mathbf{124.3}$ & $3969$ ($98.7\%$) & $470$ ($98.7\%$) & $0.270$ ($0.233 / 0.283$) & $\mathbf{0.109}$ ($\mathbf{0.123} / \mathbf{0.073}$) \\
+High-Swirl Vortex & $148.6$ & $\mathbf{146.3}$ & $3969$ ($99.9\%$) & $579$ ($99.7\%$) & $0.271$ ($0.118 / 1.070$) & $\mathbf{0.110}$ ($\mathbf{0.034} / \mathbf{0.474}$) \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -152,28 +152,28 @@ High-Swirl Vortex & $168.5$ & $\mathbf{165.3}$ & $3969$ ($99.9\%$) & $579$ ($99.
 \begin{figure}[h!]
   \centering
   \includegraphics[width=\textwidth]{figures/cylinder_dense_wake_comparison.png}
-  \caption{Cylinder Wake (Dense Wake / Sparse Stream): (left) surface-released dense wake and sparse $U_\infty = 12\text{ px}$ freestream, (center) three-pass multigrid \texttt{windef} ($0.863\text{ px}$ RMSE, $1.046\text{ px}$ in the wake), and (right) three-pass mesh-free PIV ($0.294\text{ px}$ overall RMSE, $0.255\text{ px}$ in the wake) concentrating vectors in the shear layer while expanding windows in the sparse freestream.}
+  \caption{Cylinder Wake (Dense Wake / Sparse Stream): (left) surface-released dense wake and sparse $U_\infty = 12\text{ px}$ freestream, (center) three-pass multigrid \texttt{windef} ($0.894\text{ px}$ RMSE, $1.031\text{ px}$ in the wake), and (right) three-pass mesh-free PIV ($0.383\text{ px}$ overall RMSE, $0.304\text{ px}$ in the wake) concentrating vectors in the shear layer while expanding windows in the sparse freestream.}
   \label{fig:cyl}
 \end{figure}
 
 \begin{figure}[h!]
   \centering
   \includegraphics[width=\textwidth]{figures/high_dr_jet_comparison.png}
-  \caption{High-DR Jet ($13\text{ px}$ dense core, $0.4\text{ px}$ sparse ambient): three-pass mesh-free PIV cuts overall RMSE from $0.270\text{ px}$ to $0.090\text{ px}$ ($0.053\text{ px}$ in the sparse ambient) in $166.7\text{ ms}$ vs.\ $169.3\text{ ms}$.}
+  \caption{High-DR Jet ($13\text{ px}$ dense core, $0.4\text{ px}$ sparse ambient): three-pass mesh-free PIV cuts overall RMSE from $0.270\text{ px}$ to $0.109\text{ px}$ ($0.073\text{ px}$ in the sparse ambient) in $124.3\text{ ms}$ vs.\ $147.0\text{ ms}$.}
   \label{fig:jet}
 \end{figure}
 
 \begin{figure}[h!]
   \centering
   \includegraphics[width=\textwidth]{figures/high_swirl_vortex_comparison.png}
-  \caption{High-Swirl Centrifuged Vortex ($V_{\theta,\max} = 10.5\text{ px}$): multigrid \texttt{windef} suffers $1.070\text{ px}$ RMSE inside the depleted core, whereas mesh-free PIV reduces overall RMSE from $0.271\text{ px}$ to $0.103\text{ px}$.}
+  \caption{High-Swirl Centrifuged Vortex ($V_{\theta,\max} = 10.5\text{ px}$): multigrid \texttt{windef} suffers $1.070\text{ px}$ RMSE inside the depleted core, whereas mesh-free PIV reduces overall RMSE from $0.271\text{ px}$ to $0.110\text{ px}$.}
   \label{fig:vortex}
 \end{figure}
 
 Table~\ref{tab:bench} and Figs.~\ref{fig:cyl}--\ref{fig:vortex} highlight two key findings:
 \begin{itemize}
-  \item \textbf{Wake and boundary resilience:} In the cylinder wake, Pass~1 ($64\times 64\text{ px}$) of multigrid \texttt{windef} straddles both the solid cylinder and the sharp wake shear layer, biasing the deformation predictor and leaving $1.046\text{ px}$ RMSE in the wake; mesh-free PIV keeps seeds strictly outside the mask and resolves the dense wake to $0.255\text{ px}$ ($0.294\text{ px}$ overall vs.\ $0.863\text{ px}$).
-  \item \textbf{Sparse-region stability:} In the depleted vortex core ($1.070\text{ px}$ vs.\ $0.461\text{ px}$) and sparse jet ambient ($0.283\text{ px}$ vs.\ $0.053\text{ px}$), adaptive window expansion prevents particle-starvation errors without sacrificing resolution in dense zones.
+  \item \textbf{Wake and boundary resilience:} In the cylinder wake, Pass~1 ($64\times 64\text{ px}$) of multigrid \texttt{windef} straddles both the solid cylinder and the sharp wake shear layer, biasing the deformation predictor and leaving $1.031\text{ px}$ RMSE in the wake; mesh-free PIV keeps seeds strictly outside the mask and resolves the dense wake to $0.304\text{ px}$ ($0.383\text{ px}$ overall vs.\ $0.894\text{ px}$).
+  \item \textbf{Sparse-region stability:} In the depleted vortex core ($1.070\text{ px}$ vs.\ $0.474\text{ px}$) and sparse jet ambient ($0.283\text{ px}$ vs.\ $0.073\text{ px}$), adaptive window expansion prevents particle-starvation errors without sacrificing resolution in dense zones.
 \end{itemize}
 
 \section{Impact}
@@ -221,7 +221,7 @@ Users should avoid applying density-adaptive mesh-free PIV (or carefully adjust 
   \item \textbf{Uniform, densely seeded flows:} If seeding is uniform ($>10$ particles per $16\times 16$ window), multigrid \texttt{windef} provides higher spatial sampling density with simpler finite-difference post-processing.
   \item \textbf{Speckle, Schlieren, or continuous-dye images:} Because \texttt{place\_adaptive\_seeds} relies on discrete particle centroids (\texttt{detect\_particles}), continuous-texture or laser-speckle images will produce erratic local maxima and invalid window sizing.
   \item \textbf{Unmasked wall reflections or stationary glare:} Bright stationary reflections generate false local maxima, tricking the seed placer into shrinking windows to $16\times 16$ right on top of zero-velocity glare. Always apply background subtraction and a \texttt{mask} first.
-  \item \textbf{Naive Cartesian re-gridding across solid masks:} Projecting unstructured vectors onto grid points adjacent to a solid cylinder via unconstrained RBF yielded $0.684\text{ px}$ grid-projected RMSE (vs.\ $0.294\text{ px}$ native) due to boundary extrapolation. Keep outputs in native unstructured form or enforce boundary conditions during RBF fitting \cite{karri2009robust}.
+  \item \textbf{Naive Cartesian re-gridding across solid masks:} Projecting unstructured vectors onto grid points adjacent to a solid cylinder via unconstrained RBF yielded $0.780\text{ px}$ grid-projected RMSE (vs.\ $0.383\text{ px}$ native) due to boundary extrapolation. Keep outputs in native unstructured form or enforce boundary conditions during RBF fitting \cite{karri2009robust}.
   \item \textbf{Setting \texttt{target\_particles} too small ($<5$) or omitting a coarse Pass~1:} Setting $k < 5$ reintroduces correlation-peak dropouts, while starting Pass~1 with $16\text{ px}$ buckets in high-displacement flows violates the one-quarter rule.
 \end{itemize}
 
@@ -233,7 +233,7 @@ Three hybrid extensions could push accuracy even further in future releases:
 \end{enumerate}
 
 \section{Conclusions}
-By pairing $k$-NN density-driven window sizing and flow-feature spacing with Gaussian-weighted FFT buckets, coarse Pass~1 dynamic-range buckets, and coarse-grid RBF deformation, \texttt{openpiv.meshfree\_piv} provides a fast, open-source revival of mesh-free adaptive PIV \cite{lourenco1998meshfree,lourenco2000trueresolution,scarano2002iterative,yu2016adaptive}. Benchmarked fairly against three-pass multigrid \texttt{windef} ($64 \to 32 \to 16$) on high-dynamic-range, non-uniformly seeded flows, the three-pass mesh-free solver runs faster while reducing native velocity RMSE by $2.6\times$--$3.0\times$ overall and up to $4.1\times$ in densely seeded cylinder wakes.
+By pairing $k$-NN density-driven window sizing and flow-feature spacing with Gaussian-weighted FFT buckets, coarse Pass~1 dynamic-range buckets, and coarse-grid RBF deformation, \texttt{openpiv.meshfree\_piv} provides a fast, open-source revival of mesh-free adaptive PIV \cite{lourenco1998meshfree,lourenco2000trueresolution,scarano2002iterative,yu2016adaptive}. Benchmarked fairly against three-pass multigrid \texttt{windef} ($64 \to 32 \to 16$) on high-dynamic-range, non-uniformly seeded flows, the three-pass mesh-free solver runs faster while reducing native velocity RMSE by $2.3\times$--$2.5\times$ overall and up to $3.4\times$ in densely seeded cylinder wakes.
 
 \section*{Declaration of Competing Interest}
 The authors declare that they have no known competing financial interests or personal relationships that could have appeared to influence the work reported in this paper.
