@@ -797,6 +797,10 @@ def fft_correlate_images(
             raise ImportError(
                 "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
             )
+        is_2d = image_a.ndim == 2 and image_b.ndim == 2
+        if is_2d:
+            image_a = image_a[np.newaxis, ...]
+            image_b = image_b[np.newaxis, ...]
         if correlation_method == "linear":
             if normalized_correlation:
                 image_a = normalize_intensity(image_a)
@@ -815,16 +819,17 @@ def fft_correlate_images(
             corr = corr[fslice]
             if normalized_correlation:
                 corr = corr / (corr.shape[-2] * corr.shape[-1])
-            return corr
+            return corr[0] if is_2d else corr
         if correlation_method in ("circular", "circular_rust", "rust"):
             if normalized_correlation:
                 image_a = normalize_intensity(image_a)
                 image_b = normalize_intensity(image_b)
-            return openpiv_rust.fft_correlate_circular(
+            corr = openpiv_rust.fft_correlate_circular(
                 np.ascontiguousarray(image_a, dtype=np.float64),
                 np.ascontiguousarray(image_b, dtype=np.float64),
                 normalized_correlation=normalized_correlation,
             )
+            return corr[0] if is_2d else corr
 
     if normalized_correlation:
         # remove mean, divide by standard deviation
