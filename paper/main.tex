@@ -1,4 +1,4 @@
-\documentclass[11pt,a4paper]{article}
+\documentclass[preprint,12pt]{elsarticle}
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
@@ -22,24 +22,30 @@
   breaklines=true
 }
 
-\title{\textbf{Density-Adaptive Mesh-Free FFT-PIV in \texttt{openpiv-python}:\\Better Alternative to Multi-grid Window Deformation Under High Dynamic Range and Non-Uniform Seeding}}
-
-\author{
-  Alex Liberzon$^{1,\ast}$ \\
-  \small $^{1}$Turbulence Structure Laboratory, School of Mechanical Engineering, Tel Aviv University, Israel \\
-  \small $^\ast$Corresponding author: \texttt{alex.liberzon@gmail.com}
-}
-
-\date{}
+\journal{SoftwareX}
 
 \begin{document}
-\maketitle
+
+\begin{frontmatter}
+
+\title{Density-Adaptive Mesh-Free FFT-PIV in \texttt{openpiv-python}: Better Alternative to Multi-grid Window Deformation Under High Dynamic Range and Non-Uniform Seeding}
+
+\author[aff1]{Alex Liberzon\corref{cor1}}
+\cortext[cor1]{Corresponding author.}
+\ead{alex.liberzon@gmail.com}
+\affiliation[aff1]{organization={Turbulence Structure Laboratory, School of Mechanical Engineering, Tel Aviv University},
+  city={Tel Aviv},
+  country={Israel}}
 
 \begin{abstract}
 Conventional Particle Image Velocimetry (PIV) evaluates displacements on a rigid Cartesian grid, typically using hierarchical multi-grid window deformation (e.g., $64 \to 32 \to 16\text{ px}$) to accommodate large velocity dynamic ranges. While multi-grid refinement handles large displacements in Pass~1, its final uniform-size pass remains vulnerable when flows exhibit \emph{both} high velocity dynamic range and strong spatial variations in seeding density, such as a densely seeded near-wake behind a cylinder surrounded by a fast, sparsely seeded free stream. Early mesh-free PIV algorithms addressed adaptive interrogation conceptually, yet saw limited adoption due to the high cost of unstructured correlation and dense field reconstruction. In this paper, we present an open-source implementation of multi-pass density-adaptive mesh-free FFT-PIV (\texttt{openpiv.meshfree\_piv}) inside OpenPIV. By decoupling where interrogation windows centers are placed (via a $k$-nearest-neighbor particle-density field and flow-feature spacing) from \emph{how} correlations are computed (via smoothly weighted circular-like Gaussian sub-windows grouped into power-of-two FFT batches), the solver matches the large-displacement capture range of multi-grid PIV in Pass~1 ($\{48,64\}\text{ px}$) while guaranteeing $\ge k$ particles per window in later passes ($\{16,24,32,48,64\}\text{ px}$). On $512 \times 512$ synthetic benchmarks combining high dynamic range ($0$--$15\text{ px/frame}$) with $10\times$--$12\times$ seeding-density contrasts, multi-pass mesh-free PIV runs faster than multi-pass multi-grid \texttt{windef} ($120$--$146\text{ ms}$ vs.\ $147$--$158\text{ ms}$, median of 5 runs) while reducing overall native velocity RMSE by $2.3\times$--$2.5\times$ (and up to $3.4\times$ in the dense cylinder wake). We present the software architecture, illustrative benchmarks, impact, limitations, and practical guidance on when mesh-free PIV should \emph{not} be used.
 \end{abstract}
 
-\noindent\textbf{Keywords:} Particle Image Velocimetry; Mesh-free PIV; multi-grid window deformation; Adaptive resolution; OpenPIV; Radial Basis Functions
+\begin{keyword}
+Particle Image Velocimetry \sep Mesh-free PIV \sep multi-grid window deformation \sep Adaptive resolution \sep OpenPIV \sep Radial Basis Functions
+\end{keyword}
+
+\end{frontmatter}
 
 \section*{Metadata}
 \begin{table}[H]
@@ -231,6 +237,9 @@ Three hybrid extensions could push accuracy even further in future releases:
 
 \section{Conclusions}
 By pairing $k$-NN density-driven window sizing and flow-feature spacing with Gaussian-weighted FFT buckets, coarse Pass~1 dynamic-range buckets, and coarse-grid RBF deformation, \texttt{openpiv.meshfree\_piv} provides a fast, open-source revival of mesh-free adaptive PIV \cite{lourenco1998meshfree,lourenco2000trueresolution,scarano2002iterative,yu2016adaptive}. Benchmarked fairly against multi-pass multi-grid \texttt{windef} ($64 \to 32 \to 16$) on high-dynamic-range, non-uniformly seeded flows, the multi-pass mesh-free solver runs faster while reducing native velocity RMSE by $2.3\times$--$2.5\times$ overall and up to $3.4\times$ in densely seeded cylinder wakes.
+
+\section*{CRediT authorship contribution statement}
+\textbf{Alex Liberzon:} Conceptualization, Methodology, Software, Validation, Writing - original draft, Writing - review \& editing.
 
 \section*{Declaration of Competing Interest}
 The authors declare that they have no known competing financial interests or personal relationships that could have appeared to influence the work reported in this paper.
