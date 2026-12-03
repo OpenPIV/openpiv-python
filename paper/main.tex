@@ -137,17 +137,18 @@ To evaluate performance reproducibly without requiring new laboratory hardware, 
 \begin{table}[h!]
 \centering
 \small
-\caption{multi-pass multi-grid \texttt{windef} ($64 \to 32 \to 16$) vs.\ multi-pass Adaptive Mesh-Free FFT-PIV on $512 \times 512$ high-dynamic-range synthetic benchmarks (pure Python/SciPy backend).}
+\caption{Multi-pass multi-grid \texttt{windef} ($64 \to 32 \to 16$) vs.\ multi-pass Adaptive Mesh-Free FFT-PIV on $512 \times 512$ high-dynamic-range synthetic benchmarks (pure Python/SciPy backend, median of 5 runs after warm-up).}
 \label{tab:bench}
-\begin{tabular}{@{}lcccccc@{}}
+\begin{tabular}{@{}lccc@{}}
 \toprule
-\textbf{Flow Case} & \multicolumn{2}{c}{\textbf{Runtime (ms)}} & \multicolumn{2}{c}{\textbf{Vectors (Valid \%)}} & \multicolumn{2}{c}{\textbf{RMSE: Overall (Dense / Sparse) px}} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
- & multi-grid & Mesh-Free & multi-grid & Mesh-Free & multi-grid & Mesh-Free \\
+\textbf{Metric} & \textbf{Cylinder Wake} & \textbf{High-DR Jet} & \textbf{High-Swirl Vortex} \\
 \midrule
-Cylinder Wake & $157.6$ & $\mathbf{119.6}$ & $3880$ ($97.8\%$) & $370$ ($95.7\%$) & $0.894$ ($1.031 / 0.871$) & $\mathbf{0.383}$ ($\mathbf{0.304} / \mathbf{0.423}$) \\
-High-DR Jet & $147.0$ & $\mathbf{124.3}$ & $3969$ ($98.7\%$) & $470$ ($98.7\%$) & $0.270$ ($0.233 / 0.283$) & $\mathbf{0.109}$ ($\mathbf{0.123} / \mathbf{0.073}$) \\
-High-Swirl Vortex & $148.6$ & $\mathbf{146.3}$ & $3969$ ($99.9\%$) & $579$ ($99.7\%$) & $0.271$ ($0.118 / 1.070$) & $\mathbf{0.110}$ ($\mathbf{0.034} / \mathbf{0.474}$) \\
+Multi-grid time (ms) & $157.6$ & $147.0$ & $148.6$ \\
+Mesh-Free time (ms) & $\mathbf{119.6}$ & $\mathbf{124.3}$ & $\mathbf{146.3}$ \\
+Multi-grid overall RMSE (px) & $0.894$ & $0.270$ & $0.271$ \\
+Mesh-Free overall RMSE (px) & $\mathbf{0.383}$ & $\mathbf{0.109}$ & $\mathbf{0.110}$ \\
+Multi-grid Dense / Sparse (px) & $1.031 / 0.871$ & $0.233 / 0.283$ & $0.118 / 1.070$ \\
+Mesh-Free Dense / Sparse (px) & $\mathbf{0.304 / 0.423}$ & $\mathbf{0.123 / 0.073}$ & $\mathbf{0.034 / 0.474}$ \\
 \bottomrule
 \end{tabular}
 \end{table}

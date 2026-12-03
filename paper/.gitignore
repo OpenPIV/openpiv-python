@@ -4,5 +4,6 @@
 *.blg
 *.out
 *.pdf
+*.spl
 *.synctex.gz
 .DS_Store
