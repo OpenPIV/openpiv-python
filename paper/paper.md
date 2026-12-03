@@ -70,6 +70,10 @@ We benchmarked three-pass `meshfree_multipass_piv` against three-pass regular-gr
 
 ![Cylinder wake with dense surface-released wake and sparse high-speed free stream: regular-grid multi-grid vs. adaptive mesh-free PIV.](figures/cylinder_dense_wake_comparison.png)
 
+![High-DR jet (13 px dense core, 0.4 px sparse ambient): three-pass mesh-free PIV reduces overall RMSE from 0.270 px to 0.109 px (0.073 px in the sparse ambient).](figures/high_dr_jet_comparison.png)
+
+![High-swirl centrifuged vortex (Vmax = 10.5 px, 88% core depletion): adaptive mesh-free PIV reduces overall RMSE from 0.271 px to 0.110 px and sparse-core RMSE from 1.070 px to 0.474 px.](figures/high_swirl_vortex_comparison.png)
+
 Users should **not** apply `openpiv.meshfree_piv` to uniformly seeded flows (where regular-grid `windef` provides higher uniform sampling density), continuous-texture images without discrete tracers (laser speckle or Schlieren), or unmasked wall glare (which creates false local maxima). Projecting unstructured outputs onto a Cartesian grid across solid masks via unconstrained `interpolate_to_grid` also introduces boundary extrapolation error (`0.780` px vs. `0.383` px native on the cylinder wake), so derivatives near walls should be evaluated on the native unstructured field [@karri2009robust].
 
 # Research impact statement
