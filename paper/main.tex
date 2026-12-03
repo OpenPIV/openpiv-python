@@ -10,6 +10,7 @@
 \usepackage{listings}
 \usepackage{xcolor}
 \usepackage{array}
+\usepackage{float}
 
 \geometry{margin=2.2cm}
 
@@ -21,12 +22,12 @@
   breaklines=true
 }
 
-\title{\textbf{Density-Adaptive Mesh-Free FFT-PIV in \texttt{openpiv-python}:\\Reviving Adaptive Interrogation Without Sacrificing Speed}}
+\title{\textbf{Density-Adaptive Mesh-Free FFT-PIV in \texttt{openpiv-python}:\\Benchmarking Against Multigrid Window Deformation Under High Dynamic Range and Non-Uniform Seeding}}
 
 \author{
   Alex Liberzon$^{1,\ast}$ \\
   \small $^{1}$Turbulence Structure Laboratory, School of Mechanical Engineering, Tel Aviv University, Israel \\
-  \small $^\ast$Corresponding author: \texttt{alex.liberzon@gmail.com}
+  \small $^\ast$Corresponding author: \texttt{alexlib@tauex.tau.ac.il}
 }
 
 \date{}
@@ -35,10 +36,10 @@
 \maketitle
 
 \begin{abstract}
-Conventional Particle Image Velocimetry (PIV) evaluates displacements on a rigid Cartesian grid with a uniform interrogation window size. While fast Fourier transform (FFT) cross-correlation on uniform grids is computationally efficient, it forces an undesirable trade-off in flows with non-uniform seeding, depleted vortex cores, or curved solid boundaries: small windows suffer from particle-pair dropouts in sparse regions, whereas large windows smear strong velocity gradients in dense regions. Early mesh-free and adaptive-resolution PIV algorithms proposed in the late 1990s and early 2000s addressed these limitations conceptually, yet remained niche due to the high computational cost of unstructured correlation and dense field reconstruction. In this paper, we present an open-source implementation of \emph{density-adaptive mesh-free FFT-PIV} (\texttt{openpiv.meshfree\_piv}) inside \texttt{openpiv-python}. By decoupling \emph{where} interrogation centers are placed (via a $k$-nearest-neighbor particle-density field and radius-aware thinning) from \emph{how} correlations are computed (via Gaussian-apodized sub-windows grouped into power-of-two FFT batches), the method preserves the $O(N \log N)$ throughput of batched FFT correlation while guaranteeing a minimum particle count per window. Combined with $k$-NN normalized median validation and coarse-grid radial basis function (RBF) image deformation, our two-pass mesh-free solver runs faster than two-pass regular-grid window deformation (\texttt{windef}) on $512 \times 512$ synthetic benchmarks ($79$--$87\text{ ms}$ vs.\ $114$--$121\text{ ms}$) while reducing native velocity RMSE by $4.9\times$--$6.2\times$ across centrifuged-core vortices, high-contrast shear layers, and masked cylinder wakes. We also summarize the architecture of \texttt{openpiv-python}, examine the fundamental trade-offs between mesh-free and regular-grid PIV, and provide practical guidance on when mesh-free interrogation should \emph{not} be used.
+Conventional Particle Image Velocimetry (PIV) evaluates displacements on a rigid Cartesian grid, typically using hierarchical multigrid window deformation (e.g., $64 \to 32 \to 16\text{ px}$) to accommodate large velocity dynamic ranges. While multigrid refinement handles large displacements in Pass~1, its final uniform-size pass remains vulnerable when flows exhibit \emph{both} high velocity dynamic range and strong spatial variations in seeding density, such as a densely seeded near-wake behind a cylinder surrounded by a fast, sparsely seeded freestream. Early mesh-free PIV algorithms addressed adaptive interrogation conceptually, yet saw limited adoption due to the high cost of unstructured correlation and dense field reconstruction. In this paper, we present an open-source implementation of \emph{three-pass density-adaptive mesh-free FFT-PIV} (\texttt{openpiv.meshfree\_piv}) inside \texttt{openpiv-python}. By decoupling \emph{where} interrogation centers are placed (via a $k$-nearest-neighbor particle-density field and radius-aware thinning) from \emph{how} correlations are computed (via smoothly weighted circular-like Gaussian sub-windows grouped into power-of-two FFT batches), the solver matches the large-displacement capture range of multigrid PIV in Pass~1 ($\{48,64\}\text{ px}$) while guaranteeing $\ge k$ particles per window in later passes ($\{16,24,32,48,64\}\text{ px}$). On $512 \times 512$ synthetic benchmarks combining high dynamic range ($0$--$15\text{ px/frame}$) with $10\times$--$12\times$ seeding-density contrasts, three-pass mesh-free PIV (combining $k$-NN density sizing with vorticity and velocity-gradient adaptation) runs faster than three-pass multigrid \texttt{windef} ($165$--$190\text{ ms}$ vs.\ $169$--$200\text{ ms}$) while reducing overall native velocity RMSE by $2.6\times$--$3.0\times$ (and up to $4.1\times$ in the dense cylinder wake). We also discuss \texttt{openpiv-python}'s architecture, mesh-free vs.\ multigrid trade-offs, alternative hybrid algorithms (PTV-assisted sparse regions and shear-density dual adaptation), and practical guidance on when mesh-free PIV should \emph{not} be used.
 \end{abstract}
 
-\noindent\textbf{Keywords:} Particle Image Velocimetry; Mesh-free PIV; Adaptive resolution; OpenPIV; Radial Basis Functions; Window deformation
+\noindent\textbf{Keywords:} Particle Image Velocimetry; Mesh-free PIV; Multigrid window deformation; Adaptive resolution; OpenPIV; Radial Basis Functions
 
 \section*{Metadata}
 \begin{table}[h!]
@@ -46,7 +47,7 @@ Conventional Particle Image Velocimetry (PIV) evaluates displacements on a rigid
 \small
 \begin{tabular}{@{}p{0.34\linewidth}p{0.62\linewidth}@{}}
 \toprule
-\textbf{Current code version} & v0.26.3 (\texttt{feat/meshfree-piv}) \\
+\textbf{Current code version} & v0.26.3 (\texttt{feat/voronoi-meshfree-piv}) \\
 \textbf{Permanent link to code repository} & \url{https://github.com/OpenPIV/openpiv-python} \\
 \textbf{Permanent link to reproducible capsule} & \texttt{benchmarks/benchmark\_meshfree\_vs\_grid.py} \\
 \textbf{Legal Code License} & GNU General Public License v3.0 (GPL-3.0-only) \\
@@ -59,144 +60,183 @@ Conventional Particle Image Velocimetry (PIV) evaluates displacements on a rigid
 \end{table}
 
 \section{Motivation and Significance}
-Digital Particle Image Velocimetry (PIV) has matured around regular Cartesian interrogation grids coupled with Fast Fourier Transform (FFT) cross-correlation, multi-grid refinement, and iterative window deformation \cite{scarano2002iterative,wereley2001second}. On uniformly seeded flows away from walls, regular-grid iterative deformation (e.g., WIDIM \cite{scarano2002iterative} and central-difference interrogation \cite{wereley2001second}) achieves sub-hundredth-of-a-pixel accuracy with minimal overhead.
+Digital Particle Image Velocimetry (PIV) has matured around regular Cartesian interrogation grids coupled with Fast Fourier Transform (FFT) cross-correlation, hierarchical multigrid refinement, and iterative window deformation \cite{scarano2002iterative,wereley2001second}. Starting from coarse windows (e.g., $64\times 64\text{ px}$) and refining down in iterative passes (e.g. half-windowing to 32$\times$32 and then 16$\times$16  px) allows multigrid PIV to resolve large displacements (high velocity dynamic range) while recovering fine spatial scales in the final pass.
 
-However, real experimental images frequently violate the uniform-seeding assumption of Keane and Adrian \cite{keane1990optimization}:
+However, comparing a mesh-free solver only against a single-scale or two-pass grid is incomplete: multigrid refinement itself partially adapts to spatial scale across passes, yet it still enforces a \emph{globally uniform} final window size. When an experiment combines \textbf{high velocity dynamic range} with \textbf{strong spatial variations in seeding density} \cite{keane1990optimization}, multigrid PIV faces an unavoidable dilemma:
 \begin{enumerate}
-  \item \textbf{Centrifugal particle depletion:} Heavy tracers or micro-bubbles are centrifuged out of intense vortex cores, leaving sparse cores surrounded by densely seeded shear rings.
-  \item \textbf{Mixing and shear layers:} Seeded jets or plumes entraining unseeded ambient fluid exhibit order-of-magnitude seeding-density jumps across sharp velocity gradients.
-  \item \textbf{Curved boundaries and masks:} Rectangular grid windows straddling solid walls or obstacles suffer partial signal loss and broken $3\times 3$ validation stencils.
+  \item \textbf{Cylinder wake with surface-released seeding:} Particles released both upstream and from a cylinder surface create a slow, reversing, densely seeded near-wake surrounded by a fast ($U_\infty \approx 12\text{ px/frame}$), sparsely seeded freestream. Refining down to $16\times 16\text{ px}$ resolves the wake shear layers but starves the freestream of particle pairs, while coarse Pass~1 windows straddling the cylinder boundary can bias the deformation predictor.
+  \item \textbf{High-speed jet into quiescent ambient:} A fast, densely seeded jet ($U \approx 13\text{ px/frame}$) entraining slow, sparsely seeded ambient fluid ($U \approx 0.4\text{ px/frame}$) exhibits correlated velocity and density gradients.
+  \item \textbf{High-swirl centrifuged vortex:} Heavy tracers or micro-bubbles are centrifuged out of intense vortex cores, creating high peak swirl ($V_{\theta,\max} \approx 10.5\text{ px/frame}$) right next to an $88\%$-depleted core.
 \end{enumerate}
 
-To overcome fixed-grid limitations, Louren\c{c}o and Krothapalli \cite{lourenco1998meshfree} and Louren\c{c}o \cite{lourenco2000trueresolution} introduced \emph{mesh-free, second-order accurate PIV}, placing interrogation regions adaptively rather than on a rigid mesh. Scarano \cite{scarano2002iterative} similarly proposed adaptive-resolution WIDIM (\texttt{AR-WIDIM}), shrinking windows where velocity curvature is high. Later works introduced Radial Basis Function (RBF) reconstruction \cite{karri2009robust,casa2013radial} for scattered PIV/PTV fields. Despite their accuracy advantages, mesh-free correlation methods saw limited adoption in open-source tools because (i) irregular, non-rectangular regions cannot directly use standard 2D FFTs, and (ii) unstructured field interpolation at full image resolution was prohibitively slow in interpreted languages.
+To address fixed-grid limitations, Louren\c{c}o and Krothapalli \cite{lourenco1998meshfree} and Louren\c{c}o \cite{lourenco2000trueresolution} introduced \emph{mesh-free, second-order accurate PIV}, placing interrogation regions adaptively rather than on a rigid mesh. Scarano \cite{scarano2002iterative} similarly proposed adaptive-resolution WIDIM (\texttt{AR-WIDIM}), shrinking windows where velocity curvature is high, and Yu and Xu \cite{yu2016adaptive} combined seeding-density and flow-feature (vorticity and velocity-gradient) criteria via spring-force point redistribution. Later works introduced Radial Basis Function (RBF) reconstruction \cite{karri2009robust,casa2013radial} for scattered PIV/PTV fields. Despite these advances, mesh-free correlation methods saw limited adoption in open-source tools because (i) irregular, non-rectangular regions cannot directly use standard 2D FFTs, and (ii) unstructured field interpolation and spring-mesh relaxation were computationally expensive in interpreted languages.
 
-Here we bridge this gap in \texttt{openpiv-python} \cite{openpiv_zenodo} by implementing a \textbf{density-adaptive mesh-free FFT-PIV} pipeline that retains batched FFT speed while eliminating empty-window dropouts.
+Here we bridge this gap in \texttt{openpiv-python} \cite{openpiv_zenodo} with a \textbf{three-pass density-adaptive mesh-free FFT-PIV} solver (\texttt{openpiv.meshfree\_piv}) and benchmark it fairly against three-pass multigrid \texttt{windef} ($64 \to 32 \to 16\text{ px}$).
 
 \section{Software Description: Overview of \texttt{openpiv-python}}
-\texttt{openpiv-python} is an open-source Python package for 2D and 3D PIV analysis, synthetic image generation, calibration, validation, and post-processing. Its architecture is organized around:
+\texttt{openpiv-python} is an open-source Python package for 2D and 3D PIV analysis, synthetic image generation, calibration, validation, and post-processing:
 \begin{itemize}
   \item \textbf{Core 2D/3D correlation (\texttt{pyprocess.py}, \texttt{pyprocess3D.py}):} Batched FFT cross-correlation, Gaussian/parabolic/centroid sub-pixel peak fitting, and signal-to-noise ratio (SNR) metrics, with a dual-backend dispatch (\texttt{backend="auto"|"rust"|"scipy"}) to an optional parallel Rust extension (\texttt{crates/openpiv\_rust}).
-  \item \textbf{Multi-pass window deformation (\texttt{windef.py}):} Iterative regular-grid interrogation with spline image deformation, validation, and outlier replacement.
+  \item \textbf{Multigrid window deformation (\texttt{windef.py}):} Iterative regular-grid interrogation with spline image deformation, validation, and outlier replacement.
   \item \textbf{Validation and filtering (\texttt{validation.py}, \texttt{filters.py}, \texttt{smoothn.py}):} Universal normalized median outlier detection \cite{westerweel2005universal} and penalized least-squares smoothing.
   \item \textbf{Synthetic benchmarks and phase separation (\texttt{synimage/}, \texttt{phase\_separation.py}):} Analytical flow-field image synthesis and morphological two-phase separation.
-  \item \textbf{Mesh-free adaptive module (\texttt{meshfree\_piv.py}):} The new density-adaptive multi-pass module introduced in this work.
+  \item \textbf{Mesh-free adaptive module (\texttt{meshfree\_piv.py}):} The three-pass density-adaptive solver introduced in this work.
 \end{itemize}
 
 \section{Mesh-Free Algorithm and Open-Source Implementation}
-A key design insight of \texttt{openpiv.meshfree\_piv} is to separate \emph{seed placement} (adaptive, unstructured) from \emph{correlation} (batched, power-of-two FFTs). Rather than constructing explicit unstructured polygons—which break 2D FFTs—we use a $k$-nearest-neighbor ($k$-NN) particle-density field to size isotropic Gaussian-apodized windows grouped into FFT buckets.
+A key design insight of \texttt{openpiv.meshfree\_piv} is to separate \emph{seed placement} (adaptive, unstructured) from \emph{correlation} (batched, power-of-two FFTs). Rather than constructing explicit unstructured polygons (which break 2D FFTs), we use a $k$-nearest-neighbor ($k$-NN) particle-density field to size square windows multiplied by a smooth, bell-shaped Gaussian weight (giving higher weight to particles near the window center and fading smoothly to zero near the edges) and grouped into standard FFT sizes.
 
 \subsection{Algorithmic Pipeline}
-The full five-stage multi-pass pipeline is illustrated in Fig.~\ref{fig:algo}:
+The full five-stage, three-pass pipeline is illustrated in Fig.~\ref{fig:algo}:
 
 \begin{figure}[h!]
   \centering
   \includegraphics[width=\textwidth]{figures/algorithm_diagram.pdf}
-  \caption{Architecture of the density-adaptive mesh-free FFT-PIV pipeline (\texttt{meshfree\_multipass\_piv}). Particle detection runs once on $I_a$; subsequent passes adapt window sizes via $k$-NN density sizing, batch each power-of-two bucket into FFT cross-correlation, validate over $k$-NN neighbors, and warp $I_b$ using coarse-grid RBF interpolation.}
+  \caption{Architecture of the three-pass density-adaptive mesh-free FFT-PIV pipeline (\texttt{meshfree\_multipass\_piv}). Particle detection runs once on $I_a$; Pass~1 uses $\{48, 64\}\text{ px}$ buckets ($k=24$) to capture large displacements, while Passes~2--3 refine down to $\{16, 24, 32, 48, 64\}\text{ px}$ ($k=12 \to 8$) after coarse-grid RBF deformation of $I_b$.}
   \label{fig:algo}
 \end{figure}
 
 \begin{enumerate}
   \item \textbf{Particle detection (\texttt{detect\_particles}):} Image $I_a$ is smoothed with a Gaussian kernel ($\sigma = 1.0\text{ px}$) and thresholded relative to its median background to extract local-maxima particle centroids $\{(y_i, x_i)\}$ outside any solid mask.
-  \item \textbf{Density-adaptive seed placement (\texttt{place\_adaptive\_seeds}):} A \texttt{scipy.spatial.cKDTree} queries the distance $R_k(y,x)$ to the $k$-th nearest particle (default $k=10$ in Pass~1, $k=8$ in Pass~2). Each candidate center is assigned a target window size $W \approx 2 R_k$ snapped to fast FFT buckets $\mathcal{B} = \{16, 24, 32, 48, 64\}$. Candidates are sorted from smallest to largest $R_k$ and thinned via a preallocated radius-aware Poisson-disk filter ($\Delta r \ge \alpha W$, $\alpha = 0.5$), guaranteeing $\ge k$ particles per window while concentrating vectors in dense regions.
-  \item \textbf{Gaussian-apodized bucketed FFT correlation (\texttt{meshfree\_fft\_piv}):} Windows in each bucket $W \in \mathcal{B}$ are weighted by an isotropic Gaussian kernel $w(r) = \exp(-r^2 / 2(0.35 W)^2)$ to suppress rectangular corner artifacts, then batched as $(N_W, W, W)$ arrays into \texttt{pyprocess.fft\_correlate\_images}, \texttt{correlation\_to\_displacement}, and \texttt{sig2noise\_ratio}.
+  \item \textbf{Dual density and flow-feature seed placement (\texttt{place\_adaptive\_seeds}):} A \texttt{scipy.spatial.cKDTree} queries the distance $R_k(y,x)$ to the $k$-th nearest particle ($k=24 \to 12 \to 8$ across passes). Each candidate center is assigned a target window size $W \approx 2 R_k$ snapped to fast FFT buckets (Pass~1: $\{48, 64\}\text{ px}$ to satisfy the one-quarter rule at high displacement; Passes~2--3: $\{16, 24, 32, 48, 64\}\text{ px}$). Following Yu and Xu \cite{yu2016adaptive}, Passes~2--3 also compute a bounded spacing multiplier $\rho \in [0.65, 1.4]$ from the smoothed predictor's vorticity $|\nabla \times \mathbf{u}|$ and velocity-gradient norm $\|\nabla \mathbf{u}\|$. Candidates are sorted by $R_k \rho$ and thinned via a preallocated radius-aware filter ($\Delta r \ge 0.5 W \rho$), concentrating points in shear layers while still guaranteeing $\ge k$ particles per window.
+  \item \textbf{Gaussian-weighted bucketed FFT correlation (\texttt{meshfree\_fft\_piv}):} Before computing the FFT, each square $W \times W$ window is multiplied by a radial Gaussian weight $w(r) = \exp(-r^2 / 2(0.35 W)^2)$, where $r$ is the distance from the window center. This smooth tapering acts like a circular window: it reduces the influence of particles near the square corners and prevents sharp edge cutoffs from introducing directional bias. All windows of the same size $W$ are then batched as $(N_W, W, W)$ arrays into \texttt{pyprocess.fft\_correlate\_images}, \texttt{correlation\_to\_displacement}, and \texttt{sig2noise\_ratio}.
   \item \textbf{Mesh-free $k$-NN median validation (\texttt{knn\_median\_validation}):} The universal normalized median test \cite{westerweel2005universal} is evaluated over the $k=8$ nearest spatial neighbors of each unstructured vector, avoiding boundary artifacts near masks.
-  \item \textbf{Multi-pass RBF image deformation (\texttt{meshfree\_multipass\_piv}):} Valid vectors from Pass~$m$ are interpolated via \texttt{RBFInterpolator} (thin-plate spline, 16 local neighbors) onto a coarse $16\text{ px}$ grid, bilinearly upsampled to full resolution, and used to deform $I_b$ via bicubic \texttt{map\_coordinates} before Pass~$m+1$.
+  \item \textbf{Multi-pass coarse-grid RBF deformation (\texttt{meshfree\_multipass\_piv}):} Valid vectors from Pass~$m$ are interpolated via \texttt{RBFInterpolator} (thin-plate spline, 16 local neighbors) onto a coarse $16\text{ px}$ grid, bilinearly upsampled to full resolution, and used to deform $I_b$ via bicubic \texttt{map\_coordinates} before Pass~$m+1$.
 \end{enumerate}
 
 \subsection{Eliminating Performance Bottlenecks}
-Initial profiling of a naive two-pass prototype ($512 \times 512$ image) revealed a $753\text{ ms}$ runtime dominated by two non-correlation overheads: (i) evaluating \texttt{RBFInterpolator} at all $262{,}144$ pixels during deformation ($528\text{ ms}$, $70\%$), and (ii) repeated \texttt{detect\_particles} calls plus dynamic list-to-array conversions in the thinning loop ($149\text{ ms}$, $20\%$). Evaluating RBF on a $16\text{ px}$ coarse grid followed by bilinear upsampling, preallocating the thinning buffer, and reusing $I_a$ particle centroids across passes reduced total runtime by $\sim 8.7\times$ to $79$--$87\text{ ms}$—faster than regular-grid \texttt{windef}.
+Initial profiling of a naive prototype ($512 \times 512$ image) revealed a $753\text{ ms}$ runtime dominated by two non-correlation overheads: evaluating \texttt{RBFInterpolator} at all $262{,}144$ pixels during deformation ($70\%$), and repeated \texttt{detect\_particles} calls plus dynamic list-to-array conversions in the thinning loop ($20\%$). Evaluating RBF on a $16\text{ px}$ coarse grid followed by bilinear upsampling, preallocating the thinning buffer, and reusing $I_a$ particle centroids across passes reduced total three-pass runtime to $165$--$190\text{ ms}$, which remains faster than three-pass regular-grid \texttt{windef} ($169$--$200\text{ ms}$) even with flow-feature gradient adaptation enabled.
 
-\begin{lstlisting}[language=Python,caption={Minimal usage of density-adaptive mesh-free PIV in \texttt{openpiv-python}.}]
-from openpiv.meshfree_piv import meshfree_multipass_piv, interpolate_to_grid
+\begin{lstlisting}[language=Python,caption={Three-pass density-adaptive mesh-free PIV in \texttt{openpiv-python}.}]
+from openpiv.meshfree_piv import meshfree_multipass_piv
 
 res = meshfree_multipass_piv(
     frame_a, frame_b,
-    target_particles_schedule=(14, 8),
-    buckets_schedule=((24, 32, 48, 64), (16, 24, 32, 48, 64)),
+    target_particles_schedule=(24, 12, 8),
+    buckets_schedule=((48, 64), (24, 32, 48, 64), (16, 24, 32, 48, 64)),
     mask=solid_mask,
 )
 valid = ~res["invalid"]
-# Native unstructured output: res["x"], res["y"], res["u"], res["v"], res["win_size"]
 \end{lstlisting}
 
-\section{Illustrative Examples and Benchmark Results}
-We benchmarked two-pass \texttt{meshfree\_multipass\_piv} against two-pass regular-grid \texttt{windef} ($32 \to 16\text{ px}$, $50\%$ overlap, with outlier replacement) on three $512 \times 512$ synthetic flows with known analytical ground truth (\texttt{benchmarks/benchmark\_meshfree\_vs\_grid.py}):
+\section{Illustrative Examples and Multigrid Benchmark Results}
+We benchmarked three-pass \texttt{meshfree\_multipass\_piv} against three-pass regular-grid multigrid \texttt{windef} ($64 \to 32 \to 16\text{ px}$, $50\%$ overlap, with \texttt{local\_median\_val} and \texttt{replace\_outliers} between every pass) on three $512 \times 512$ synthetic flows combining high velocity dynamic range and strong seeding contrast (\texttt{benchmarks/benchmark\_meshfree\_vs\_grid.py}):
 \begin{enumerate}
-  \item \textbf{Centrifuged-Core Vortex:} Lamb--Oseen vortex with $88\%$ particle depletion inside $r < 60\text{ px}$.
-  \item \textbf{12$\times$-Contrast Shear Layer:} Sharp $\tanh$ shear layer with $3{,}500$ particles in the upper half and $350$ in the lower half.
-  \item \textbf{Masked Cylinder + Sparse Wake:} Potential flow around a circular cylinder ($R = 48\text{ px}$) with $85\%$ particle depletion in the wake.
+  \item \textbf{Cylinder Wake (Dense Wake / Sparse Stream):} Fast freestream ($U_\infty = 12\text{ px/frame}$, sparse seeding) with a surface-seeded dense near-wake containing reverse recirculation ($u \in [-3, +4]\text{ px/frame}$).
+  \item \textbf{High-DR Jet (Dense Core / Sparse Ambient):} High-speed densely seeded jet ($U_{\max} = 13\text{ px/frame}$) into slow, sparsely seeded ambient fluid ($U \approx 0.4\text{ px/frame}$).
+  \item \textbf{High-Swirl Centrifuged Vortex:} Lamb--Oseen vortex ($V_{\theta,\max} = 10.5\text{ px/frame}$) with $88\%$ particle depletion inside $r < 65\text{ px}$.
 \end{enumerate}
 
 \begin{table}[h!]
 \centering
 \small
-\caption{Two-pass Regular-Grid \texttt{windef} ($32 \to 16$) vs.\ Two-pass Adaptive Mesh-Free FFT-PIV on $512 \times 512$ synthetic benchmarks (pure Python/SciPy backend).}
+\caption{Three-pass Multigrid \texttt{windef} ($64 \to 32 \to 16$) vs.\ Three-pass Adaptive Mesh-Free FFT-PIV on $512 \times 512$ high-dynamic-range synthetic benchmarks (pure Python/SciPy backend).}
 \label{tab:bench}
 \begin{tabular}{@{}lcccccc@{}}
 \toprule
-\textbf{Flow Case} & \multicolumn{2}{c}{\textbf{Runtime (ms)}} & \multicolumn{2}{c}{\textbf{Vectors (Valid \%)}} & \multicolumn{2}{c}{\textbf{Velocity RMSE (px)}} \\
+\textbf{Flow Case} & \multicolumn{2}{c}{\textbf{Runtime (ms)}} & \multicolumn{2}{c}{\textbf{Vectors (Valid \%)}} & \multicolumn{2}{c}{\textbf{RMSE: Overall (Dense / Sparse) px}} \\
 \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
- & Grid & Mesh-Free & Grid & Mesh-Free & Grid & Mesh-Free (Grid Proj.) \\
+ & Multigrid & Mesh-Free & Multigrid & Mesh-Free & Multigrid & Mesh-Free \\
 \midrule
-Centrifuged-Core Vortex & $129.9$ & $\mathbf{86.3}$ & $3969$ ($99.9\%$) & $560$ ($100.0\%$) & $0.123$ & $\mathbf{0.025}$ ($0.051$) \\
-12$\times$-Contrast Shear Layer & $126.6$ & $\mathbf{92.8}$ & $3969$ ($98.5\%$) & $419$ ($98.3\%$) & $0.297$ & $\mathbf{0.054}$ ($0.101$) \\
-Masked Cylinder + Wake & $117.0$ & $\mathbf{87.5}$ & $3856$ ($99.8\%$) & $482$ ($98.3\%$) & $0.179$ & $\mathbf{0.029}$ ($0.261^\dagger$) \\
+Cylinder Wake & $199.9$ & $\mathbf{189.8}$ & $3880$ ($97.9\%$) & $403$ ($97.0\%$) & $0.863$ ($1.046 / 0.831$) & $\mathbf{0.294}$ ($\mathbf{0.255} / \mathbf{0.313}$) \\
+High-DR Jet & $169.3$ & $\mathbf{166.7}$ & $3969$ ($98.7\%$) & $524$ ($98.9\%$) & $0.270$ ($0.233 / 0.283$) & $\mathbf{0.090}$ ($\mathbf{0.106} / \mathbf{0.053}$) \\
+High-Swirl Vortex & $168.5$ & $\mathbf{165.3}$ & $3969$ ($99.9\%$) & $579$ ($99.3\%$) & $0.271$ ($0.118 / 1.070$) & $\mathbf{0.103}$ ($\mathbf{0.031} / \mathbf{0.461}$) \\
 \bottomrule
 \end{tabular}
-\vspace{2pt}
-{\footnotesize $^\dagger$RBF projection onto the Cartesian grid near the cylinder mask extrapolates across the solid boundary; native unstructured RMSE remains $0.029\text{ px}$.}
 \end{table}
 
 \begin{figure}[h!]
   \centering
-  \includegraphics[width=\textwidth]{figures/shear_layer_comparison.png}
-  \caption{12$\times$-Contrast Shear Layer: (left) non-uniform particle seeding, (center) two-pass regular-grid PIV showing spurious vectors in the sparse lower half, and (right) adaptive mesh-free PIV automatically expanding windows from $24$--$32\text{ px}$ to $48$--$64\text{ px}$ in the sparse region.}
-  \label{fig:shear}
+  \includegraphics[width=\textwidth]{figures/cylinder_dense_wake_comparison.png}
+  \caption{Cylinder Wake (Dense Wake / Sparse Stream): (left) surface-released dense wake and sparse $U_\infty = 12\text{ px}$ freestream, (center) three-pass multigrid \texttt{windef} ($0.863\text{ px}$ RMSE, $1.046\text{ px}$ in the wake), and (right) three-pass mesh-free PIV ($0.294\text{ px}$ overall RMSE, $0.255\text{ px}$ in the wake) concentrating vectors in the shear layer while expanding windows in the sparse freestream.}
+  \label{fig:cyl}
 \end{figure}
 
 \begin{figure}[h!]
   \centering
-  \includegraphics[width=\textwidth]{figures/centrifuged_vortex_comparison.png}
-  \caption{Centrifuged-Core Vortex: adaptive mesh-free PIV expands interrogation windows inside the depleted core while preserving sharp resolution in the high-shear ring ($0.025\text{ px}$ vs.\ $0.123\text{ px}$ RMSE).}
+  \includegraphics[width=\textwidth]{figures/high_dr_jet_comparison.png}
+  \caption{High-DR Jet ($13\text{ px}$ dense core, $0.4\text{ px}$ sparse ambient): three-pass mesh-free PIV cuts overall RMSE from $0.270\text{ px}$ to $0.090\text{ px}$ ($0.053\text{ px}$ in the sparse ambient) in $166.7\text{ ms}$ vs.\ $169.3\text{ ms}$.}
+  \label{fig:jet}
+\end{figure}
+
+\begin{figure}[h!]
+  \centering
+  \includegraphics[width=\textwidth]{figures/high_swirl_vortex_comparison.png}
+  \caption{High-Swirl Centrifuged Vortex ($V_{\theta,\max} = 10.5\text{ px}$): multigrid \texttt{windef} suffers $1.070\text{ px}$ RMSE inside the depleted core, whereas mesh-free PIV reduces overall RMSE from $0.271\text{ px}$ to $0.103\text{ px}$.}
   \label{fig:vortex}
 \end{figure}
 
-As shown in Table~\ref{tab:bench} and Figs.~\ref{fig:shear}--\ref{fig:vortex}, the mesh-free algorithm achieves $4.9\times$--$6.2\times$ lower native velocity RMSE while running $\sim 25$--$34\%$ faster because it places fewer, higher-SNR windows ($419$--$560$ vs.\ $3{,}856$--$3{,}969$).
+Table~\ref{tab:bench} and Figs.~\ref{fig:cyl}--\ref{fig:vortex} highlight two key findings:
+\begin{itemize}
+  \item \textbf{Wake and boundary resilience:} In the cylinder wake, Pass~1 ($64\times 64\text{ px}$) of multigrid \texttt{windef} straddles both the solid cylinder and the sharp wake shear layer, biasing the deformation predictor and leaving $1.046\text{ px}$ RMSE in the wake; mesh-free PIV keeps seeds strictly outside the mask and resolves the dense wake to $0.255\text{ px}$ ($0.294\text{ px}$ overall vs.\ $0.863\text{ px}$).
+  \item \textbf{Sparse-region stability:} In the depleted vortex core ($1.070\text{ px}$ vs.\ $0.461\text{ px}$) and sparse jet ambient ($0.283\text{ px}$ vs.\ $0.053\text{ px}$), adaptive window expansion prevents particle-starvation errors without sacrificing resolution in dense zones.
+\end{itemize}
 
-\section{Mesh-Free vs.\ Regular-Grid: Pros, Cons, and When \emph{Not} to Use It}
+\section{Mesh-Free vs.\ Multigrid PIV and Alternative Algorithms}
 
-\begin{table}[h!]
+\subsection{Pros and Cons}
+Relative to regular-grid multigrid PIV, the density-adaptive mesh-free approach trades uniform spatial sampling for particle-count robustness. Its main advantages and limitations are summarized below and in Table~\ref{tab:pros_cons}.
+
+\paragraph{Pros of Adaptive Mesh-Free FFT-PIV:}
+\begin{itemize}
+  \item \textbf{Guaranteed particle count per window:} Expanding the window size in sparse regions prevents particle-starvation dropouts and spurious correlation peaks.
+  \item \textbf{Higher accuracy in mixed-seeding flows:} Preserves fine ($16$--$24\text{ px}$) resolution in dense shear layers without corrupting sparse wakes or depleted vortex cores.
+  \item \textbf{Mask-safe placement and validation:} Interrogation centers stay strictly inside the fluid domain, and $k$-NN median validation avoids broken $3\times 3$ stencils near solid walls.
+  \item \textbf{Lower computational load:} Correlating $5$--$10\times$ fewer, higher-SNR windows makes three-pass mesh-free PIV faster than three-pass multigrid \texttt{windef} on non-uniformly seeded images.
+\end{itemize}
+
+\paragraph{Cons of Adaptive Mesh-Free FFT-PIV:}
+\begin{itemize}
+  \item \textbf{Unstructured output:} Produces scattered vectors $(x,y,u,v)$ rather than a Cartesian matrix, requiring RBF or meshless differentiation \cite{karri2009robust} for vorticity, divergence, or strain-rate fields.
+  \item \textbf{Dependence on particle detection:} Assumes discrete, identifiable tracer particles; continuous textures (e.g., laser speckle or Schlieren) and unmasked glare degrade seed placement.
+  \item \textbf{Non-uniform spatial resolution:} Sparse regions are sampled at coarser scales ($48$--$64\text{ px}$), so small-scale eddies inside poorly seeded zones remain unresolved.
+  \item \textbf{Mask-boundary re-gridding sensitivity:} Projecting scattered vectors onto a Cartesian grid near solid obstacles via unconstrained RBF can introduce boundary extrapolation errors.
+\end{itemize}
+
+\begin{table}[H]
 \centering
 \small
-\caption{Practical comparison between Regular-Grid (\texttt{windef}) and Adaptive Mesh-Free (\texttt{meshfree\_piv}) PIV.}
+\caption{Practical comparison between Multigrid Regular-Grid (\texttt{windef}) and Adaptive Mesh-Free (\texttt{meshfree\_piv}) PIV.}
+\label{tab:pros_cons}
 \begin{tabular}{@{}p{0.22\linewidth}p{0.36\linewidth}p{0.36\linewidth}@{}}
 \toprule
-\textbf{Criterion} & \textbf{Regular-Grid PIV} & \textbf{Adaptive Mesh-Free FFT-PIV} \\
+\textbf{Criterion} & \textbf{Multigrid Grid (\texttt{windef})} & \textbf{Adaptive Mesh-Free FFT-PIV} \\
 \midrule
-Seeding robustness & Fails when sparse patches yield $<5$ particles/window & Guarantees $\ge k$ particles per window by design \\
-Spatial resolution & Fixed globally by smallest pass & Adapts locally to particle density \\
-Vector count & Dense, uniform ($O(HW/s^2)$) & Sparse in empty zones, dense in seeded zones \\
+Dynamic range & Handled via coarse Pass~1 ($64\text{ px}$) & Same Pass~1 range via $\{48,64\}\text{ px}$ buckets \\
+Sparse regions & Final $16\text{ px}$ pass starves ($<3$ particles) & Automatically expands to $48$--$64\text{ px}$ \\
+Vector count & Dense, uniform ($O(HW/s^2)$) & Concentrated in seeded regions ($5$--$10\times$ fewer) \\
 Derivatives & Direct finite differences on grid & Requires RBF/meshless differentiation \cite{karri2009robust} \\
-Mask boundaries & Partial-window bias \& broken stencils & Seeds stay strictly inside fluid domain \\
+Mask boundaries & Partial-window bias in coarse Pass~1 & Seeds stay strictly inside fluid domain \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection*{What Not to Do and Unsuitable Data}
-Users should avoid applying density-adaptive mesh-free PIV—or carefully adjust pre-processing—in the following scenarios:
+\subsection{Alternative Algorithms That Could Perform Even Better}
+While density-adaptive FFT-PIV improves substantially over uniform-grid multi-grid in non-uniformly seeded flows, three hybrid directions could push accuracy further:
+\begin{enumerate}
+  \item \textbf{Hybrid PTV + Mesh-Free PIV:} In ultra-sparse free stream regions where even a $64\times 64\text{ px}$ window averages across velocity gradients, Particle Tracking Velocimetry (PTV) guided by the Pass~1 predictor (nearest-neighbor or Hungarian matching) can yield exact per-particle displacements without spatial averaging.
+  \item \textbf{Dual Shear-and-Density Adaptation:} Building on \texttt{AR-WIDIM} \cite{scarano2002iterative} and Yu and Xu \cite{yu2016adaptive}, our implementation uses vorticity and velocity-gradient norms to modulate seed spacing; extending this further to anisotropic or rotated rectangular windows could better align with thin boundary layers.
+  \item \textbf{Physics-Constrained / Divergence-Free Reconstruction:} Replacing unconstrained thin-plate-spline RBF interpolation with divergence-free RBFs or lightweight physics-informed neural fields can enforce continuity ($\nabla \cdot \mathbf{u} = 0$) and boundary conditions across solid masks.
+\end{enumerate}
+
+\subsection{What Not to Do and Unsuitable Data}
+Users should avoid applying density-adaptive mesh-free PIV (or carefully adjust pre-processing) in the following scenarios:
 \begin{itemize}
-  \item \textbf{Uniform, densely seeded flows:} If seeding is already uniform ($>10$ particles per $16\times 16$ window), regular-grid \texttt{windef} provides higher spatial sampling density with simpler finite-difference post-processing.
+  \item \textbf{Uniform, densely seeded flows:} If seeding is uniform ($>10$ particles per $16\times 16$ window), multigrid \texttt{windef} provides higher spatial sampling density with simpler finite-difference post-processing.
   \item \textbf{Speckle, Schlieren, or continuous-dye images:} Because \texttt{place\_adaptive\_seeds} relies on discrete particle centroids (\texttt{detect\_particles}), continuous-texture or laser-speckle images will produce erratic local maxima and invalid window sizing.
   \item \textbf{Unmasked wall reflections or stationary glare:} Bright stationary reflections generate false local maxima, tricking the seed placer into shrinking windows to $16\times 16$ right on top of zero-velocity glare. Always apply background subtraction and a \texttt{mask} first.
-  \item \textbf{Naive Cartesian re-gridding across solid masks:} As seen in Table~\ref{tab:bench} ($0.261\text{ px}$ grid-projected RMSE on the masked cylinder), projecting unstructured vectors onto grid points adjacent to a solid boundary via unconstrained RBF causes boundary extrapolation errors. Keep outputs in native unstructured form or enforce boundary conditions during RBF fitting \cite{karri2009robust}.
-  \item \textbf{Setting \texttt{target\_particles} too small ($<5$):} Setting $k < 5$ defeats the core benefit of mesh-free sizing and reintroduces random correlation-peak dropouts.
+  \item \textbf{Naive Cartesian re-gridding across solid masks:} Projecting unstructured vectors onto grid points adjacent to a solid cylinder via unconstrained RBF yielded $0.920\text{ px}$ grid-projected RMSE (vs.\ $0.416\text{ px}$ native) due to boundary extrapolation. Keep outputs in native unstructured form or enforce boundary conditions during RBF fitting \cite{karri2009robust}.
+  \item \textbf{Setting \texttt{target\_particles} too small ($<5$) or omitting a coarse Pass~1:} Setting $k < 5$ reintroduces correlation-peak dropouts, while starting Pass~1 with $16\text{ px}$ buckets in high-displacement flows violates the one-quarter rule.
 \end{itemize}
 
 \section{Impact and Conclusions}
-By pairing $k$-NN density-driven window sizing with Gaussian-apodized FFT buckets and coarse-grid RBF deformation, \texttt{openpiv.meshfree\_piv} revives the 1998--2002 vision of mesh-free, adaptive PIV \cite{lourenco1998meshfree,lourenco2000trueresolution,scarano2002iterative} in a fast, open-source Python package. Across non-uniformly seeded synthetic flows, the two-pass mesh-free solver reduces velocity RMSE by roughly fivefold while running faster than regular-grid \texttt{windef}. Future work will port the Gaussian-apodized bucketed extraction and $k$-NN validation to \texttt{openpiv\_rust} and integrate analytical RBF gradient evaluation ($\nabla \mathbf{u}$, vorticity, divergence) directly on the unstructured point cloud.
+By pairing $k$-NN density-driven window sizing with Gaussian-weighted FFT buckets, coarse Pass~1 dynamic-range buckets, and coarse-grid RBF deformation, \texttt{openpiv.meshfree\_piv} provides a fast, open-source revival of mesh-free adaptive PIV \cite{lourenco1998meshfree,lourenco2000trueresolution,scarano2002iterative}. Benchmarked fairly against three-pass multigrid \texttt{windef} ($64 \to 32 \to 16$) on high-dynamic-range, non-uniformly seeded flows, the three-pass mesh-free solver runs faster while reducing native velocity RMSE by $2.6\times$--$3.0\times$ overall and up to $4.1\times$ in densely seeded cylinder wakes.
 
 \section*{Declaration of Competing Interest}
 The authors declare that they have no known competing financial interests or personal relationships that could have appeared to influence the work reported in this paper.
+
+\section*{Declaration of generative AI and AI-assisted technologies in the manuscript preparation process}
+During the preparation of this work, the author(s) used Antigravity (Google Gemini) for algorithm prototyping, synthetic benchmarking, literature retrieval, and drafting and editing the \LaTeX{} manuscript. The author(s) reviewed and edited the output as needed and take full responsibility for the content of the published article.
 
 \bibliographystyle{elsarticle-num}
 \bibliography{refs}

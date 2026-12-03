@@ -1,0 +1,8 @@
+*.aux
+*.log
+*.bbl
+*.blg
+*.out
+*.pdf
+*.synctex.gz
+.DS_Store

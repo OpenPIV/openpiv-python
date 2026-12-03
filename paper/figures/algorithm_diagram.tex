@@ -40,7 +40,7 @@
 \node[box, right=10mm of s1] (s2) {\textbf{2. $k$-NN Density Sizing}\\{\scriptsize \texttt{place\_adaptive\_seeds}}\\{\scriptsize $R_k = d_k(x,y)$, $W \approx 2R_k$}\\{\scriptsize Poisson-disk thinning ($\Delta r \ge 0.5W$)}};
 
 % Stage 3 (Bucketed FFT)
-\node[fastbox, right=10mm of s2] (s3) {\textbf{3. Bucketed FFT-PIV}\\{\scriptsize \texttt{meshfree\_fft\_piv}}\\{\scriptsize Gaussian-apodized $(N_W,W,W)$}\\{\scriptsize Batched FFT + subpixel + SNR}};
+\node[fastbox, right=10mm of s2] (s3) {\textbf{3. Bucketed FFT-PIV}\\{\scriptsize \texttt{meshfree\_fft\_piv}}\\{\scriptsize Gaussian-weighted $(N_W,W,W)$}\\{\scriptsize Batched FFT + subpixel + SNR}};
 
 % Stage 4 (Validation)
 \node[box, below=12mm of s3] (s4) {\textbf{4. $k$-NN Validation}\\{\scriptsize \texttt{knn\_median\_validation}}\\{\scriptsize Normalized median test}\\{\scriptsize over $k=8$ spatial neighbors}};
@@ -59,11 +59,11 @@
 \draw[arrow] (s3) -- node[right, lbl] {raw $(u,v)$} (s4);
 \draw[arrow] (s4) -- node[above, lbl] {final pass} (out);
 \draw[dashedarrow] (s4) -- node[above, lbl] {Pass $m < M$} (s5);
-\draw[dashedarrow] (s5.north) -- node[left, lbl] {warped $I_b'$, $k: 14 \to 8$} ($(s2.south)+(0,-2mm)$) -- (s2.south);
+\draw[dashedarrow] (s5.north) -- node[left, lbl] {warped $I_b'$, $k: 24 \to 12 \to 8$} ($(s2.south)+(0,-2mm)$) -- (s2.south);
 
 % Background grouping for multi-pass core
 \begin{scope}[on background layer]
-  \node[fit=(s2)(s3)(s4)(s5), draw=black!25, dashed, rounded corners=6pt, fill=gray!3, inner sep=6pt, label={[font=\sffamily\scriptsize\bfseries, text=black!60]above:Multi-Pass Adaptive Loop ($k = 14 \rightarrow 8$)}] {};
+  \node[fit=(s2)(s3)(s4)(s5), draw=black!25, dashed, rounded corners=6pt, fill=gray!3, inner sep=6pt, label={[font=\sffamily\scriptsize\bfseries, text=black!60]above:3-Pass Adaptive Multigrid Loop ($k = 24 \rightarrow 12 \rightarrow 8$)}] {};
 \end{scope}
 
 \end{tikzpicture}

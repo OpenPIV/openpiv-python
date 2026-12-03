@@ -39,6 +39,7 @@ def place_adaptive_seeds(
     buckets: Sequence[int] = (16, 24, 32, 48, 64),
     overlap_factor: float = 0.5,
     mask: np.ndarray | None = None,
+    flow_scale: np.ndarray | None = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Place density-adaptive interrogation centers guaranteeing >= target_particles.
 
@@ -91,15 +92,23 @@ def place_adaptive_seeds(
     cand_wins = cand_wins[in_bounds]
     r_k = r_k[in_bounds]
 
+    # Combine seeding-density scale with optional flow-feature spacing multiplier (Yu & Xu 2016)
+    if flow_scale is not None:
+        cy_i = np.clip(np.rint(candidates[:, 0]).astype(np.int64), 0, h - 1)
+        cx_i = np.clip(np.rint(candidates[:, 1]).astype(np.int64), 0, w - 1)
+        cand_scale = flow_scale[cy_i, cx_i]
+    else:
+        cand_scale = np.ones(len(candidates), dtype=np.float64)
+
     # Process smallest (highest-resolution) candidates first with radius-aware thinning
-    order = np.argsort(r_k, kind="mergesort")
+    order = np.argsort(r_k * cand_scale, kind="mergesort")
     selected_idx = np.empty(len(order), dtype=np.int64)
     selected_pts = np.empty((len(order), 2), dtype=np.float64)
     n_sel = 0
 
     for i in order:
         pt = candidates[i]
-        min_sep2 = (overlap_factor * float(cand_wins[i])) ** 2
+        min_sep2 = (overlap_factor * float(cand_wins[i]) * float(cand_scale[i])) ** 2
         if n_sel == 0:
             selected_idx[n_sel] = i
             selected_pts[n_sel] = pt
@@ -223,6 +232,29 @@ def _deform_frame_b(
     return warped, u_dense, v_dense
 
 
+def _compute_flow_sampling_scale(
+    u_dense: np.ndarray,
+    v_dense: np.ndarray,
+    min_scale: float = 0.65,
+    max_scale: float = 1.4,
+) -> np.ndarray:
+    """Compute local sampling-spacing multiplier from vorticity & velocity gradient (Yu & Xu 2016)."""
+    u_s = gaussian_filter(u_dense, sigma=2.0)
+    v_s = gaussian_filter(v_dense, sigma=2.0)
+    uy, ux = np.gradient(u_s)
+    vy, vx = np.gradient(v_s)
+    curl = np.abs(vx - uy)
+    grad = np.sqrt(ux * ux + uy * uy + vx * vx + vy * vy)
+
+    scales = []
+    for lam in (grad, curl):
+        med = max(float(np.median(lam)), 1e-6)
+        xi = lam / med
+        rho = np.where(xi < 1.0, 1.5 - 0.5 * (xi ** 0.88), 0.6 + 0.4 * (xi ** -1.10))
+        scales.append(np.clip(rho, min_scale, max_scale))
+    return np.minimum(scales[0], scales[1])
+
+
 def meshfree_fft_piv(
     frame_a: np.ndarray,
     frame_b: np.ndarray,
@@ -235,9 +267,10 @@ def meshfree_fft_piv(
     sig2noise_method: str = "peak2peak",
     mask: np.ndarray | None = None,
     particles: np.ndarray | None = None,
+    flow_scale: np.ndarray | None = None,
     backend: str = "auto",
 ) -> dict:
-    """Run single-pass density-adaptive density-adaptive mesh-free FFT-PIV on an image pair."""
+    """Run single-pass density-adaptive mesh-free FFT-PIV on an image pair."""
     fa = np.asarray(frame_a, dtype=np.float64)
     fb = np.asarray(frame_b, dtype=np.float64)
 
@@ -250,6 +283,7 @@ def meshfree_fft_piv(
         buckets=buckets,
         overlap_factor=overlap_factor,
         mask=mask,
+        flow_scale=flow_scale,
     )
 
     n_total = len(centers_yx)
@@ -307,14 +341,19 @@ def meshfree_fft_piv(
 def meshfree_multipass_piv(
     frame_a: np.ndarray,
     frame_b: np.ndarray,
-    target_particles_schedule: Sequence[int] = (14, 8),
-    buckets_schedule: Sequence[Sequence[int]] = ((24, 32, 48, 64), (16, 24, 32, 48, 64)),
+    target_particles_schedule: Sequence[int] = (24, 12, 8),
+    buckets_schedule: Sequence[Sequence[int]] = (
+        (48, 64),
+        (24, 32, 48, 64),
+        (16, 24, 32, 48, 64),
+    ),
     overlap_factor: float = 0.5,
     gaussian_apodize: bool = True,
+    flow_adaptive: bool = True,
     mask: np.ndarray | None = None,
     backend: str = "auto",
 ) -> dict:
-    """Multi-pass density-adaptive mesh-free FFT-PIV with RBF-based image deformation between passes."""
+    """Multi-pass density-adaptive mesh-free FFT-PIV with RBF image deformation."""
     fa = np.asarray(frame_a, dtype=np.float64)
     fb = np.asarray(frame_b, dtype=np.float64)
 
@@ -336,6 +375,9 @@ def meshfree_multipass_piv(
         fb_warped, u_dense, v_dense = _deform_frame_b(
             fb, res["x"][valid], res["y"][valid], res["u"][valid], res["v"][valid]
         )
+        flow_scale = (
+            _compute_flow_sampling_scale(u_dense, v_dense) if flow_adaptive else None
+        )
         res = meshfree_fft_piv(
             fa,
             fb_warped,
@@ -345,6 +387,7 @@ def meshfree_multipass_piv(
             gaussian_apodize=gaussian_apodize,
             mask=mask,
             particles=particles,
+            flow_scale=flow_scale,
             backend=backend,
         )
         iy = np.clip(np.rint(res["y"]).astype(np.int64), 0, fa.shape[0] - 1)
