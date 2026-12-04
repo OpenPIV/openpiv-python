@@ -34,7 +34,7 @@ fn to_c_contiguous<'a>(arr: &'a numpy::ndarray::ArrayView3<'a, f64>) -> Cow<'a, 
 }
 
 /// Safely extracts or linearizes an ndarray 2D view into a C-contiguous slice [H, W].
-fn to_c_contiguous_2d<'a>(arr: &'a numpy::ndarray::ArrayView2<'a, f64>) -> Cow<'a, [f64]> {
+fn to_c_contiguous_2d<'a, T: Copy>(arr: &'a numpy::ndarray::ArrayView2<'a, T>) -> Cow<'a, [T]> {
     if let Some(s) = arr.as_slice() {
         Cow::Borrowed(s)
     } else {
@@ -1038,6 +1038,256 @@ fn sliding_window_array<'py>(
     Ok(py_arr)
 }
 
+/// 1D causal+anticausal cubic B-spline IIR prefilter with `nearest` (edge-replicated)
+/// boundary conditions and 16-pixel analytical coefficient padding on each side.
+/// (`|z1|^16 ≈ 7e-10 < f32::EPSILON`, matching SciPy `mode="nearest"` beyond `[-1, n]`.)
+const BSPLINE_PAD: usize = 16;
+
+fn spline_filter1d_pad16_f32(x: &[f32], out: &mut [f32]) {
+    let n = x.len();
+    debug_assert_eq!(out.len(), n + 2 * BSPLINE_PAD);
+    if n == 1 {
+        out.fill(x[0]);
+        return;
+    }
+
+    let z1: f32 = 3.0_f32.sqrt() - 2.0;
+    let mut cp = vec![0.0_f32; n];
+    cp[0] = x[0] / (1.0 - z1);
+    for i in 1..n {
+        cp[i] = x[i] + z1 * cp[i - 1];
+    }
+
+    let mut cm = vec![0.0_f32; n];
+    let cp_inf = x[n - 1] / (1.0 - z1);
+    cm[n - 1] = -z1 * (cp_inf / (1.0 - z1) + (cp[n - 1] - cp_inf) / (1.0 - z1 * z1));
+    for i in (0..n - 1).rev() {
+        cm[i] = z1 * (cm[i + 1] - cp[i]);
+    }
+
+    for (dst, &v) in out[BSPLINE_PAD..BSPLINE_PAD + n].iter_mut().zip(cm.iter()) {
+        *dst = 6.0 * v;
+    }
+
+    let c0 = out[BSPLINE_PAD];
+    let cn = out[BSPLINE_PAD + n - 1];
+    let mut z1_pow = z1;
+    for k in 1..=BSPLINE_PAD {
+        out[BSPLINE_PAD - k] = x[0] + (c0 - x[0]) * z1_pow;
+        out[BSPLINE_PAD - 1 + n + k] = x[n - 1] + (cn - x[n - 1]) * z1_pow;
+        z1_pow *= z1;
+    }
+}
+
+#[inline]
+fn bspline_weights(t: f32) -> [f32; 4] {
+    let omt = 1.0 - t;
+    let s = 1.0_f32 / 6.0_f32;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        omt * omt * omt * s,
+        (3.0 * t3 - 6.0 * t2 + 4.0) * s,
+        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) * s,
+        t3 * s,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deform_image_2d_impl(
+    frame: &[f32],
+    h: usize,
+    w: usize,
+    coord_y: &[f32],
+    coord_x: &[f32],
+    out_h: usize,
+    out_w: usize,
+    order: usize,
+) -> Result<Vec<f32>, String> {
+    if h == 0 || w == 0 {
+        return Err("frame must be non-empty".to_string());
+    }
+    if out_h == 0 || out_w == 0 {
+        return Err("coordinate arrays must be non-empty".to_string());
+    }
+    if frame.len() != h * w {
+        return Err("frame length mismatch".to_string());
+    }
+    if coord_y.len() != out_h * out_w || coord_x.len() != out_h * out_w {
+        return Err("coordinate length mismatch".to_string());
+    }
+    if order != 1 && order != 3 {
+        return Err(format!(
+            "Unsupported interpolation order: {order}. Expected 1 or 3."
+        ));
+    }
+
+    let mut out = vec![0.0_f32; out_h * out_w];
+
+    if order == 1 {
+        let max_y = (h - 1) as f32;
+        let max_x = (w - 1) as f32;
+        out.par_chunks_mut(out_w).enumerate().for_each(|(r, row_out)| {
+            let row_off = r * out_w;
+            for (c, dst) in row_out.iter_mut().enumerate() {
+                let idx = row_off + c;
+                let yy = coord_y[idx].clamp(0.0, max_y);
+                let xx = coord_x[idx].clamp(0.0, max_x);
+                let y0 = yy.floor() as usize;
+                let x0 = xx.floor() as usize;
+                let y1 = (y0 + 1).min(h - 1);
+                let x1 = (x0 + 1).min(w - 1);
+                let ty = yy - y0 as f32;
+                let tx = xx - x0 as f32;
+
+                let r0 = y0 * w;
+                let r1 = y1 * w;
+                let v0 = frame[r0 + x0] * (1.0 - tx) + frame[r0 + x1] * tx;
+                let v1 = frame[r1 + x0] * (1.0 - tx) + frame[r1 + x1] * tx;
+                *dst = v0 * (1.0 - ty) + v1 * ty;
+            }
+        });
+        return Ok(out);
+    }
+
+    // order == 3: 2D separable cubic B-spline IIR prefilter + 4x4 evaluation
+    let pad_w = w + 2 * BSPLINE_PAD;
+    let pad_h = h + 2 * BSPLINE_PAD;
+
+    let mut row_f = vec![0.0_f32; h * pad_w];
+    row_f
+        .par_chunks_mut(pad_w)
+        .enumerate()
+        .for_each(|(r, dst_row)| {
+            let src_row = &frame[r * w..(r + 1) * w];
+            spline_filter1d_pad16_f32(src_row, dst_row);
+        });
+
+    let mut col_f = vec![0.0_f32; pad_w * pad_h];
+    col_f
+        .par_chunks_mut(pad_h)
+        .enumerate()
+        .for_each(|(c, dst_col)| {
+            let col_in: Vec<f32> = row_f.chunks_exact(pad_w).map(|row| row[c]).collect();
+            spline_filter1d_pad16_f32(&col_in, dst_col);
+        });
+
+    let mut c_pad = vec![0.0_f32; pad_h * pad_w];
+    c_pad
+        .par_chunks_mut(pad_w)
+        .enumerate()
+        .for_each(|(r, dst_row)| {
+            for (c, dst) in dst_row.iter_mut().enumerate() {
+                *dst = col_f[c * pad_h + r];
+            }
+        });
+
+    let max_y = (h - 1) as f32 + 15.0;
+    let max_x = (w - 1) as f32 + 15.0;
+    out.par_chunks_mut(out_w).enumerate().for_each(|(r, row_out)| {
+        let row_off = r * out_w;
+        for (c, dst) in row_out.iter_mut().enumerate() {
+            let idx = row_off + c;
+            let yy = coord_y[idx].clamp(-15.0, max_y);
+            let xx = coord_x[idx].clamp(-15.0, max_x);
+
+            let (fy, ty) = if yy >= max_y {
+                (h as isize + 13, 1.0_f32)
+            } else {
+                let f = yy.floor();
+                (f as isize, yy - f)
+            };
+            let (fx, tx) = if xx >= max_x {
+                (w as isize + 13, 1.0_f32)
+            } else {
+                let f = xx.floor();
+                (f as isize, xx - f)
+            };
+
+            let iy0 = (fy + 15) as usize;
+            let ix0 = (fx + 15) as usize;
+
+            let wy = bspline_weights(ty);
+            let wx = bspline_weights(tx);
+
+            let mut acc = 0.0_f32;
+            for (dy, &wy_val) in wy.iter().enumerate() {
+                let row_base = (iy0 + dy) * pad_w + ix0;
+                let row_acc = wx[0] * c_pad[row_base]
+                    + wx[1] * c_pad[row_base + 1]
+                    + wx[2] * c_pad[row_base + 2]
+                    + wx[3] * c_pad[row_base + 3];
+                acc += wy_val * row_acc;
+            }
+            *dst = acc;
+        }
+    });
+
+    Ok(out)
+}
+
+/// Deforms a 2D f32 image using bilinear (order=1) or cubic B-spline (order=3)
+/// interpolation with nearest-neighbor boundary clamping.
+#[pyfunction]
+#[pyo3(signature = (frame, coord_y, coord_x, order=3))]
+fn deform_image_2d<'py>(
+    py: Python<'py>,
+    frame: PyReadonlyArray2<'py, f32>,
+    coord_y: PyReadonlyArray2<'py, f32>,
+    coord_x: PyReadonlyArray2<'py, f32>,
+    order: usize,
+) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let frame_view = frame.as_array();
+    let y_view = coord_y.as_array();
+    let x_view = coord_x.as_array();
+
+    let h = frame_view.shape()[0];
+    let w = frame_view.shape()[1];
+    let out_h = y_view.shape()[0];
+    let out_w = y_view.shape()[1];
+
+    if y_view.shape() != x_view.shape() {
+        return Err(PyValueError::new_err(format!(
+            "coord_y shape {:?} does not match coord_x shape {:?}",
+            y_view.shape(),
+            x_view.shape()
+        )));
+    }
+    if h == 0 || w == 0 {
+        return Err(PyValueError::new_err("frame must be non-empty"));
+    }
+    if out_h == 0 || out_w == 0 {
+        return Err(PyValueError::new_err("coordinate arrays must be non-empty"));
+    }
+    if order != 1 && order != 3 {
+        return Err(PyValueError::new_err(format!(
+            "Unsupported interpolation order: {order}. Expected 1 or 3."
+        )));
+    }
+
+    let frame_cow = to_c_contiguous_2d(&frame_view);
+    let y_cow = to_c_contiguous_2d(&y_view);
+    let x_cow = to_c_contiguous_2d(&x_view);
+
+    let out = py
+        .detach(|| {
+            deform_image_2d_impl(
+                &frame_cow,
+                h,
+                w,
+                &y_cow,
+                &x_cow,
+                out_h,
+                out_w,
+                order,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+
+    let py_arr = out.to_pyarray(py).reshape([out_h, out_w])?;
+    Ok(py_arr)
+}
+
 #[pymodule]
 fn openpiv_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fft_correlate_circular, m)?)?;
@@ -1049,5 +1299,131 @@ fn openpiv_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(local_norm_median_val, m)?)?;
     m.add_function(wrap_pyfunction!(sig2noise_ratio, m)?)?;
     m.add_function(wrap_pyfunction!(sliding_window_array, m)?)?;
+    m.add_function(wrap_pyfunction!(deform_image_2d, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_deform_image_2d_constant_order1_and_order3() {
+        let frame = vec![42.5_f32; 36];
+        let coord_y = vec![-2.0_f32, 0.5, 2.75, 7.0];
+        let coord_x = vec![-1.5_f32, 1.25, 3.5, 8.0];
+
+        for order in [1_usize, 3_usize] {
+            let out = deform_image_2d_impl(&frame, 6, 6, &coord_y, &coord_x, 2, 2, order)
+                .expect("deform_image_2d_impl should succeed");
+            for val in out {
+                assert!(
+                    (val - 42.5).abs() < 1e-4,
+                    "order={order}: expected 42.5, got {val}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_deform_image_2d_linear_ramp_order1_and_order3() {
+        let h = 8_usize;
+        let w = 8_usize;
+        let mut frame = Vec::with_capacity(h * w);
+        for r in 0..h {
+            for c in 0..w {
+                frame.push(2.0 * r as f32 + 3.0 * c as f32 + 1.0);
+            }
+        }
+
+        let mut coord_y = Vec::new();
+        let mut coord_x = Vec::new();
+        let mut expected_linear = Vec::new();
+        for r in 1..6 {
+            for c in 1..6 {
+                let yy = r as f32 + 0.35;
+                let xx = c as f32 + 0.65;
+                coord_y.push(yy);
+                coord_x.push(xx);
+                expected_linear.push(2.0 * yy + 3.0 * xx + 1.0);
+            }
+        }
+
+        // Cubic B-spline interpolation with nearest boundary conditions does
+        // not reproduce a linear ramp exactly near the edges. Reference values
+        // below come from scipy.ndimage.map_coordinates(order=3, mode="nearest").
+        let expected_cubic: [f32; 25] = [
+            8.742753, 11.683641, 14.693733, 17.712477, 20.627413,
+            10.686044, 13.626932, 16.637024, 19.655767, 22.570704,
+            12.698539, 15.639427, 18.649519, 21.668262, 24.583199,
+            14.705267, 17.646156, 20.656248, 23.674990, 26.589928,
+            16.665860, 19.606747, 22.616840, 25.635582, 28.550518,
+        ];
+
+        for order in [1_usize, 3_usize] {
+            let out = deform_image_2d_impl(&frame, h, w, &coord_y, &coord_x, 5, 5, order)
+                .expect("deform_image_2d_impl should succeed");
+            let reference: &[f32] = if order == 1 {
+                expected_linear.as_slice()
+            } else {
+                &expected_cubic
+            };
+            for (got, exp) in out.iter().zip(reference.iter()) {
+                assert!(
+                    (got - exp).abs() < 1e-4,
+                    "order={order}: expected {exp}, got {got}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_deform_image_2d_out_of_bounds_clamping() {
+        let h = 4_usize;
+        let w = 4_usize;
+        let frame: Vec<f32> = (0..16).map(|v| v as f32).collect();
+        let coord_y = vec![-5.0_f32, 10.0];
+        let coord_x = vec![-5.0_f32, 10.0];
+
+        let out1 = deform_image_2d_impl(&frame, h, w, &coord_y, &coord_x, 1, 2, 1)
+            .expect("order=1 should succeed");
+        assert!((out1[0] - 0.0).abs() < 1e-5);
+        assert!((out1[1] - 15.0).abs() < 1e-5);
+
+        let out3 = deform_image_2d_impl(&frame, h, w, &coord_y, &coord_x, 1, 2, 3)
+            .expect("order=3 should succeed");
+        assert!(out3[0].is_finite() && out3[1].is_finite());
+        assert!((out3[0] - 0.0).abs() < 1.0);
+        assert!((out3[1] - 15.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_deform_image_2d_invalid_order() {
+        let frame = vec![1.0_f32; 4];
+        let coord = vec![0.5_f32; 4];
+        let err = deform_image_2d_impl(&frame, 2, 2, &coord, &coord, 2, 2, 2)
+            .expect_err("order=2 should fail");
+        assert!(err.contains("Unsupported interpolation order"));
+    }
+
+    #[test]
+    fn test_deform_image_2d_order3_oob_tails() {
+        let h = 4_usize;
+        let w = 4_usize;
+        let frame: Vec<f32> = (0..16).map(|v| (v * v) as f32).collect();
+        let coord_y = vec![-1.2_f32, h as f32 + 0.25];
+        let coord_x = vec![1.5_f32, 2.5_f32];
+
+        let out = deform_image_2d_impl(&frame, h, w, &coord_y, &coord_x, 1, 2, 3)
+            .expect("order=3 OOB tails should succeed");
+        assert!(out[0].is_finite() && out[1].is_finite());
+
+        // Compare against clamped-to-[-1, n] endpoints: analytical B-spline tails
+        // oscillate beyond [-1, n], so y=-1.2 and y=h+0.25 must differ from y=-1.0 and y=h.
+        let clamped_y = vec![-1.0_f32, h as f32];
+        let out_clamped = deform_image_2d_impl(&frame, h, w, &clamped_y, &coord_x, 1, 2, 3)
+            .expect("order=3 clamped should succeed");
+        assert!((out[0] - out_clamped[0]).abs() > 1e-2);
+        assert!((out[1] - out_clamped[1]).abs() > 1e-2);
+    }
 }

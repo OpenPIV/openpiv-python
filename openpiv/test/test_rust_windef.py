@@ -1,4 +1,3 @@
-import os
 import pathlib
 import tempfile
 import numpy as np
@@ -119,3 +118,97 @@ def test_multiprocessing_piv_with_rust_backend():
         assert len(txt_files) == 2
         for f in txt_files:
             assert f.stat().st_size > 0
+
+
+@pytest.mark.parametrize("order", [1, 3])
+def test_deform_windows_rust_vs_scipy_parity(order):
+    """Verify deform_windows Rust vs SciPy parity for order=1 and order=3, including OOB coords."""
+    rng = np.random.default_rng(42)
+    frame = rng.uniform(0.0, 255.0, size=(64, 64)).astype(np.float32)
+
+    # Coarse 4x4 grid with displacements large enough to push boundary pixels out-of-bounds
+    y, x = np.meshgrid(np.linspace(8, 56, 4), np.linspace(8, 56, 4), indexing="ij")
+    u = np.full_like(x, 3.25, dtype=np.float64)
+    v = np.full_like(y, -2.75, dtype=np.float64)
+
+    out_scipy = windef.deform_windows(
+        frame, x, y, u, v, interpolation_order=order, backend="scipy"
+    )
+    out_rust = windef.deform_windows(
+        frame, x, y, u, v, interpolation_order=order, backend="rust"
+    )
+
+    assert out_rust.dtype == np.float32
+    assert out_rust.shape == out_scipy.shape
+    assert np.allclose(out_rust, out_scipy, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("deformation_method", ["symmetric", "second image"])
+@pytest.mark.parametrize("order", [1, 3])
+def test_multipass_img_deform_methods_and_orders_parity(deformation_method, order):
+    """Verify multipass_img_deform Rust vs SciPy parity across deformation methods and orders."""
+    frame_a, frame_b = test_process.create_pair(image_size=128)
+
+    def make_settings(backend):
+        s = PIVSettings()
+        s.windowsizes = (32, 16)
+        s.overlap = (16, 8)
+        s.num_iterations = 2
+        s.deformation_method = deformation_method
+        s.interpolation_order = order
+        s.backend = backend
+        s.sig2noise_validate = False
+        s.show_all_plots = False
+        s.show_plot = False
+        return s
+
+    s_scipy = make_settings("scipy")
+    x0, y0, u0, v0, _ = windef.first_pass(frame_a, frame_b, s_scipy)
+    u0_m = np.ma.masked_array(u0, mask=np.ma.nomask)
+    v0_m = np.ma.masked_array(v0, mask=np.ma.nomask)
+
+    xs, ys, us, vs, _, flags_s = windef.multipass_img_deform(
+        frame_a, frame_b, 1, x0, y0, u0_m, v0_m, s_scipy
+    )
+
+    s_rust = make_settings("rust")
+    xr, yr, ur, vr, _, flags_r = windef.multipass_img_deform(
+        frame_a, frame_b, 1, x0, y0, u0_m, v0_m, s_rust
+    )
+
+    assert np.array_equal(xs, xr)
+    assert np.array_equal(ys, yr)
+    assert np.nanmax(np.abs(us - ur)) < 1e-4
+    assert np.nanmax(np.abs(vs - vr)) < 1e-4
+    assert np.array_equal(flags_s, flags_r)
+
+
+def test_deform_windows_invalid_backend_raises():
+    """Verify invalid backend raises ValueError."""
+    frame = np.zeros((32, 32), dtype=np.float32)
+    y, x = np.meshgrid(np.linspace(4, 28, 6), np.linspace(4, 28, 6), indexing="ij")
+    u = np.zeros_like(x)
+    v = np.zeros_like(y)
+
+    with pytest.raises(ValueError, match="Unknown backend"):
+        windef.deform_windows(frame, x, y, u, v, backend="invalid")
+
+
+def test_deform_windows_missing_rust_raises_and_auto_falls_back(monkeypatch):
+    """Verify backend='rust' raises ImportError and backend='auto' falls back when HAS_RUST is False."""
+    monkeypatch.setattr(windef, "HAS_RUST", False)
+    frame = np.arange(32 * 32, dtype=np.float32).reshape(32, 32)
+    y, x = np.meshgrid(np.linspace(4, 28, 6), np.linspace(4, 28, 6), indexing="ij")
+    u = np.full_like(x, 1.5)
+    v = np.full_like(y, -0.5)
+
+    with pytest.raises(ImportError, match="openpiv_rust is not installed"):
+        windef.deform_windows(frame, x, y, u, v, interpolation_order=3, backend="rust")
+
+    out_auto = windef.deform_windows(
+        frame, x, y, u, v, interpolation_order=3, backend="auto"
+    )
+    out_scipy = windef.deform_windows(
+        frame, x, y, u, v, interpolation_order=3, backend="scipy"
+    )
+    assert np.allclose(out_auto, out_scipy)
