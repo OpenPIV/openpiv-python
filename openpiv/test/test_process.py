@@ -33,10 +33,11 @@ SHIFT_U = -3.5  # shift to the left, should be placed in columns, axis=1
 SHIFT_V = 2.5   # shift upwards, should be placed in rows, axis=0 
 
 
-def create_pair(image_size=32, u=SHIFT_U, v=SHIFT_V):
-    """ creates a pair of images with a roll/shift """
+def create_pair(image_size=32, u=SHIFT_U, v=SHIFT_V, seed=42):
+    """ creates a deterministic pair of images with a roll/shift """
     frame_a = np.zeros((image_size, image_size))
-    frame_a = random_noise(frame_a)
+    # Fixed seed: subpixel estimates must not depend on the global RNG state.
+    frame_a = random_noise(frame_a, rng=seed)
     frame_a = img_as_ubyte(frame_a)
     # note rolling positive vertical +2 means we create
     # negative vertical velocity as our origin is at 0,0
