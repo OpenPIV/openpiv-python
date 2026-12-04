@@ -716,7 +716,7 @@ wheels = [
 
 [[package]]
 name = "openpiv"
-version = "0.26.3"
+version = "0.26.4"
 source = { editable = "." }
 dependencies = [
     { name = "imageio" },

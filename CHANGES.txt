@@ -25,3 +25,9 @@ v0.25.5 - performance and correctness pass on validation.py and lib.py: vectoriz
     scipy.fft (~2-3x faster, identical results, no new dependency), use_vectorized now defaults to True in
     PIVSettings, and PIVSettings.__post_init__ validates windowsizes/overlap consistency.
 
+v0.26.4 - Rust acceleration aligned with the Python release: fixed `backend="auto"`
+    dispatch for single 2D image pairs; Rust-accelerated window deformation
+    (bilinear/cubic B-spline) with SciPy parity tests; pure-Python quick wins
+    (sparse-NaN `replace_nans`, up to ~190x); batched 3D PIV (~3.3-4.3x);
+    canonical AGENTS.md, CI lint/Rust/security gates; deterministic test data.
+
