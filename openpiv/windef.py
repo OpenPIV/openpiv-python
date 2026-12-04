@@ -23,6 +23,13 @@ from openpiv.pyprocess import (
 from openpiv.settings import PIVSettings
 from openpiv.tools import Multiprocesser, display_vector_field, transform_coordinates
 
+try:
+    import openpiv_rust
+
+    HAS_RUST = True
+except ImportError:
+    HAS_RUST = False
+
 Settings = PIVSettings
 
 
@@ -405,8 +412,55 @@ def create_deformation_field(frame, x, y, u, v, interpolation_order=3):
     return x, y, ut, vt
 
 
+def _deform_image(
+    frame: np.ndarray,
+    coord_y: np.ndarray,
+    coord_x: np.ndarray,
+    order: int = 3,
+    backend: str = "auto",
+) -> np.ndarray:
+    """Deform a 2D image using Rust or SciPy map_coordinates."""
+    if backend not in ("auto", "rust", "scipy", "python"):
+        raise ValueError(
+            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
+        )
+
+    use_rust = False
+    if backend == "rust":
+        if not HAS_RUST or not hasattr(openpiv_rust, "deform_image_2d"):
+            raise ImportError(
+                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
+            )
+        use_rust = order in (1, 3)
+    elif backend == "auto" and HAS_RUST and hasattr(openpiv_rust, "deform_image_2d"):
+        use_rust = order in (1, 3)
+
+    if use_rust:
+        return openpiv_rust.deform_image_2d(
+            np.ascontiguousarray(frame, dtype=np.float32),
+            np.ascontiguousarray(coord_y, dtype=np.float32),
+            np.ascontiguousarray(coord_x, dtype=np.float32),
+            order=int(order),
+        )
+
+    return scn.map_coordinates(
+        frame,
+        (coord_y, coord_x),
+        order=order,
+        mode="nearest",
+    )
+
+
 def deform_windows(
-    frame, x, y, u, v, interpolation_order=1, interpolation_order2=3, debugging=False
+    frame,
+    x,
+    y,
+    u,
+    v,
+    interpolation_order=1,
+    interpolation_order2=3,
+    debugging=False,
+    backend: str = "auto",
 ):
     """
     Deform an image by window deformation where a new grid is defined based
@@ -448,20 +502,29 @@ def deform_windows(
         previous pass
     """
 
+    # Validate the backend before doing any spline work so an invalid or
+    # unavailable backend fails fast with a useful error.
+    if backend not in ("auto", "rust", "scipy", "python"):
+        raise ValueError(
+            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
+        )
+    if backend == "rust" and not (
+        HAS_RUST and hasattr(openpiv_rust, "deform_image_2d")
+    ):
+        raise ImportError(
+            "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
+        )
+
     frame = frame.astype(np.float32)
     x, y, ut, vt = create_deformation_field(
         frame, x, y, u, v, interpolation_order=interpolation_order2
     )
-    frame_def = scn.map_coordinates(
+    frame_def = _deform_image(
         frame,
-        (
-            (
-                y - vt,
-                x + ut,
-            )
-        ),
+        y - vt,
+        x + ut,
         order=interpolation_order,
-        mode="nearest",
+        backend=backend,
     )
 
     if debugging:
@@ -578,6 +641,7 @@ def multipass_img_deform(
     u_old: np.ndarray,
     v_old: np.ndarray,
     settings: "PIVSettings",
+    backend: str | None = None,
     # mask_coords: Union[np.ndarray, None]=None,
 ):
     """
@@ -708,20 +772,27 @@ def multipass_img_deform(
     # previous pass which are stored in the physical units
     # and so y from the get_coordinates
 
+    if backend is None:
+        backend = getattr(settings, "backend", "auto")
+
     if settings.deformation_method == "symmetric":
         # this one is doing the image deformation (see above)
+        frame_a = frame_a.astype(np.float32)
+        frame_b = frame_b.astype(np.float32)
         x_new, y_new, ut, vt = create_deformation_field(frame_a, x, y, u_pre, v_pre)
-        frame_a = scn.map_coordinates(
+        frame_a = _deform_image(
             frame_a,
-            ((y_new - vt / 2, x_new - ut / 2)),
+            y_new - vt / 2,
+            x_new - ut / 2,
             order=settings.interpolation_order,
-            mode="nearest",
+            backend=backend,
         )
-        frame_b = scn.map_coordinates(
+        frame_b = _deform_image(
             frame_b,
-            ((y_new + vt / 2, x_new + ut / 2)),
+            y_new + vt / 2,
+            x_new + ut / 2,
             order=settings.interpolation_order,
-            mode="nearest",
+            backend=backend,
         )
     elif settings.deformation_method == "second image":
         frame_b = deform_windows(
@@ -731,6 +802,7 @@ def multipass_img_deform(
             u_pre,
             -v_pre,
             interpolation_order=settings.interpolation_order,
+            backend=backend,
         )
     else:
         raise ValueError("Deformation method is not valid.")
@@ -768,7 +840,7 @@ def multipass_img_deform(
         correlation_method=settings.correlation_method,
         normalized_correlation=settings.normalized_correlation,
         use_vectorized=settings.use_vectorized,
-        backend=getattr(settings, "backend", "auto"),
+        backend=backend,
     )
 
     # get_field_shape expects tuples for rectangular windows
