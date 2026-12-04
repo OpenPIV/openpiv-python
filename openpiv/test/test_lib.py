@@ -222,3 +222,34 @@ def test_get_dist_3d():
     # Check corner values (should be furthest from center)
     assert dist[0, 0, 0] > dist[1, 1, 1]
     assert dist_inv[0, 0, 0] < dist_inv[1, 1, 1]
+
+
+def test_replace_nans_edge_cases():
+    """Test replace_nans on boundary NaNs, 1x1 array, float32, and all-NaN arrays."""
+    # Boundary NaNs (corners and edges)
+    arr_boundary = np.full((5, 5), 4.0)
+    arr_boundary[0, 0] = np.nan
+    arr_boundary[0, 2] = np.nan
+    arr_boundary[4, 4] = np.nan
+    filled_b = replace_nans(arr_boundary, max_iter=20, tol=1e-9, kernel_size=1, method="localmean")
+    assert not np.any(np.isnan(filled_b))
+    assert np.allclose(filled_b, 4.0)
+
+    # 1x1 all-NaN array
+    arr_1x1 = np.array([[np.nan]])
+    filled_1x1 = replace_nans(arr_1x1, max_iter=5, tol=1e-6, kernel_size=2, method="disk")
+    assert filled_1x1.shape == (1, 1)
+    assert np.isnan(filled_1x1[0, 0])
+
+    # float32 array preserves dtype and values
+    arr_f32 = np.full((6, 6), 2.5, dtype=np.float32)
+    arr_f32[2:4, 2:4] = np.nan
+    filled_f32 = replace_nans(arr_f32, max_iter=20, tol=1e-6, kernel_size=2, method="distance")
+    assert filled_f32.dtype == np.float32
+    assert not np.any(np.isnan(filled_f32))
+    assert np.allclose(filled_f32, 2.5)
+
+    # All-NaN array remains all-NaN
+    arr_all_nan = np.full((4, 4), np.nan)
+    filled_all_nan = replace_nans(arr_all_nan, max_iter=5, tol=1e-6, kernel_size=1, method="localmean")
+    assert np.all(np.isnan(filled_all_nan))

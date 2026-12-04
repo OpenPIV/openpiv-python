@@ -18,6 +18,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
+import os
 import sys
 import pathlib
 import multiprocessing
@@ -757,8 +758,22 @@ class Multiprocesser:
         # for debugging purposes always use n_cpus = 1,
         # since it is difficult to debug multiprocessing stuff.
         if n_cpus > 1:
-            with multiprocessing.Pool(processes=n_cpus) as pool:
-                res = pool.map(func, image_pairs)
+            cap = max(1, (os.cpu_count() or 1) // n_cpus)
+            prev_rayon = os.environ.get("RAYON_NUM_THREADS")
+            if prev_rayon is not None:
+                try:
+                    cap = min(cap, max(1, int(prev_rayon)))
+                except ValueError:
+                    pass
+            os.environ["RAYON_NUM_THREADS"] = str(cap)
+            try:
+                with multiprocessing.Pool(processes=n_cpus) as pool:
+                    pool.map(func, image_pairs)
+            finally:
+                if prev_rayon is None:
+                    os.environ.pop("RAYON_NUM_THREADS", None)
+                else:
+                    os.environ["RAYON_NUM_THREADS"] = prev_rayon
         else:
             for image_pair in image_pairs:
                 func(image_pair)

@@ -3,6 +3,7 @@ import pytest
 from openpiv.pyprocess import get_field_shape, get_coordinates, get_rect_coordinates
 from openpiv.pyprocess import sliding_window_array, find_first_peak, find_subpixel_peak_position
 from openpiv.pyprocess import vectorized_sig2noise_ratio, fft_correlate_images, correlate_windows
+from openpiv.pyprocess import extended_search_area_piv
 
 def test_get_field_shape():
     """Test get_field_shape function with various inputs"""
@@ -460,4 +461,27 @@ def test_fft_correlate_images_auto_uses_rust_when_available(monkeypatch):
     out = fft_correlate_images(a, b, correlation_method="circular", backend="auto")
     assert called["circular"] is True
     assert out.shape == (4, 16, 16)
+
+
+def test_extended_search_area_piv_normalized_correlation_extended():
+    """Verify extended_search_area_piv with search_area_size > window_size and normalized_correlation=True."""
+    rng = np.random.default_rng(42)
+    frame_a = rng.integers(0, 255, size=(128, 128), dtype=np.int32)
+    frame_b = np.roll(frame_a, shift=(2, 3), axis=(0, 1))
+
+    u, v, s2n = extended_search_area_piv(
+        frame_a,
+        frame_b,
+        window_size=16,
+        search_area_size=32,
+        overlap=8,
+        dt=1.0,
+        normalized_correlation=True,
+        sig2noise_method="peak2peak",
+    )
+    assert u.shape == v.shape == s2n.shape
+    assert np.all(np.isfinite(u))
+    assert np.all(np.isfinite(v))
+    assert np.allclose(np.median(u[1:-1, 1:-1]), 3.0, atol=0.5)
+    assert np.allclose(np.median(v[1:-1, 1:-1]), 2.0, atol=0.5)
 
