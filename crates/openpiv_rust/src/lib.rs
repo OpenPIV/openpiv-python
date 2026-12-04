@@ -10,6 +10,9 @@ use rustfft::{Fft, FftPlanner};
 use std::borrow::Cow;
 use std::sync::Arc;
 
+type PyF64Array1<'py> = Bound<'py, PyArray1<f64>>;
+type PyF64Array2<'py> = Bound<'py, PyArray2<f64>>;
+
 /// Safely extracts or linearizes an ndarray view into a C-contiguous slice [N, H, W].
 fn to_c_contiguous<'a>(arr: &'a numpy::ndarray::ArrayView3<'a, f64>) -> Cow<'a, [f64]> {
     if let Some(s) = arr.as_slice() {
@@ -174,7 +177,7 @@ impl CircularEngine2D {
             let in_freq_row = &mut scratch.freq_a[r * w_freq..(r + 1) * w_freq];
             // Enforce strictly 0 imaginary residuals at DC and Nyquist frequencies
             in_freq_row[0].im = 0.0;
-            if w % 2 == 0 {
+            if w.is_multiple_of(2) {
                 in_freq_row[w_freq - 1].im = 0.0;
             }
             let out_real_row = &mut scratch.temp_real[r * w..(r + 1) * w];
@@ -348,7 +351,7 @@ impl FullEngine2D {
         for r in 0..fft_h {
             let in_freq_row = &mut scratch.freq_a[r * w_freq..(r + 1) * w_freq];
             in_freq_row[0].im = 0.0;
-            if fft_w % 2 == 0 {
+            if fft_w.is_multiple_of(2) {
                 in_freq_row[w_freq - 1].im = 0.0;
             }
             let out_real_row = &mut scratch.temp_real[r * fft_w..(r + 1) * fft_w];
@@ -422,9 +425,9 @@ fn fft_correlate_circular<'py>(
             );
     });
 
-    Ok(final_results
+    final_results
         .to_pyarray(py)
-        .reshape([num_wins, win_h, win_w])?)
+        .reshape([num_wins, win_h, win_w])
 }
 
 /// Full linear batched cross-correlation (matches scipy.signal.correlate(..., mode='full'), returns (N, 2H-1, 2W-1))
@@ -483,9 +486,9 @@ fn fast_batch_cross_correlation<'py>(
             );
     });
 
-    Ok(final_results
+    final_results
         .to_pyarray(py)
-        .reshape([num_wins, out_h, out_w])?)
+        .reshape([num_wins, out_h, out_w])
 }
 
 /// Linear batched cross-correlation alias (same as fast_batch_cross_correlation)
@@ -612,7 +615,7 @@ fn find_subpixel_peak_position(
 ) -> PyResult<(f64, f64)> {
     let method_str = subpixel_method.unwrap_or("gaussian");
     let method = SubpixelMethod::parse(method_str)
-        .map_err(|e| PyValueError::new_err(e))?;
+        .map_err(PyValueError::new_err)?;
 
     let arr = corr.as_array();
     let h = arr.shape()[0];
@@ -630,10 +633,10 @@ fn batch_find_subpixel_peak_position<'py>(
     py: Python<'py>,
     corr: PyReadonlyArray3<f64>,
     subpixel_method: Option<&str>,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+) -> PyResult<(PyF64Array1<'py>, PyF64Array1<'py>)> {
     let method_str = subpixel_method.unwrap_or("gaussian");
     let method = SubpixelMethod::parse(method_str)
-        .map_err(|e| PyValueError::new_err(e))?;
+        .map_err(PyValueError::new_err)?;
 
     let arr = corr.as_array();
     let num_wins = arr.shape()[0];
@@ -671,10 +674,10 @@ fn batch_correlation_to_displacement<'py>(
     n_rows: usize,
     n_cols: usize,
     subpixel_method: Option<&str>,
-) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+) -> PyResult<(PyF64Array2<'py>, PyF64Array2<'py>)> {
     let method_str = subpixel_method.unwrap_or("gaussian");
     let method = SubpixelMethod::parse(method_str)
-        .map_err(|e| PyValueError::new_err(e))?;
+        .map_err(PyValueError::new_err)?;
 
     let arr = corr.as_array();
     let num_wins = arr.shape()[0];

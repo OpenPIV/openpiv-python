@@ -1,9 +1,9 @@
-import numpy.lib.stride_tricks
 import numpy as np
-from scipy.fft import rfftn, irfftn
+import numpy.lib.stride_tricks
 from numpy import ma
-from tqdm import tqdm
-from openpiv.pyprocess import get_field_shape, find_first_peak
+from scipy.fft import irfftn, rfftn
+
+from openpiv.pyprocess import find_first_peak, get_field_shape
 
 """This module contains a pure python implementation of the basic
 cross-correlation algorithm for PIV image processing."""
@@ -596,78 +596,247 @@ def extended_search_area_piv3D(
         )
     ) // 2
 
-    # loop over the interrogation windows
-    # i, j are the row, column indices of the center of each interrogation
-    # window
-    for k in tqdm(range(field_shape[0])):
-        for m in range(field_shape[1]):
-            for l in range(field_shape[2]):
+    # Extract zero-copy 6D views of all interrogation and search windows.
+    # For odd (search_area_size - window_size), integer division matches int()
+    # truncation in the scalar coordinate formulation.
+    step = (
+        window_size[0] - overlap[0],
+        window_size[1] - overlap[1],
+        window_size[2] - overlap[2],
+    )
+    offset = (
+        (search_area_size[0] - window_size[0]) // 2,
+        (search_area_size[1] - window_size[1]) // 2,
+        (search_area_size[2] - window_size[2]) // 2,
+    )
 
-                # centers of search area. (window_size - overlap) defines the distance between each center
-                # and (search_area_size - 1)/2.0 moves the center points away from the left or top image edge
-                y = k * (window_size[0] - overlap[0]) + (search_area_size[0] - 1) / 2.0
-                x = m * (window_size[1] - overlap[1]) + (search_area_size[1] - 1) / 2.0
-                z = l * (window_size[2] - overlap[2]) + (search_area_size[2] - 1) / 2.0
+    fb_view = np.lib.stride_tricks.sliding_window_view(
+        frame_b[y_centering:, x_centering:, z_centering:],
+        tuple(search_area_size),
+    )
+    windows_b = fb_view[:: step[0], :: step[1], :: step[2]][
+        : field_shape[0], : field_shape[1], : field_shape[2]
+    ]
 
-                # moving the coordinates a bit to the center, to guarantee that the distance of a extreme
-                # point at the image edges is symmetric all all edges
-                x += x_centering
-                y += y_centering
-                z += z_centering
+    fa_view = np.lib.stride_tricks.sliding_window_view(
+        frame_a[
+            y_centering + offset[0] :,
+            x_centering + offset[1] :,
+            z_centering + offset[2] :,
+        ],
+        tuple(window_size),
+    )
+    windows_a = fa_view[:: step[0], :: step[1], :: step[2]][
+        : field_shape[0], : field_shape[1], : field_shape[2]
+    ]
 
-                # left, right, top, bottom, front, back indices of the search area edges
-                # note that x - (search_area_size +/- 1)/2  always returns an integer due to the definition of x and y
-                # see also "get_coordinates()"
-                il = int(y - (search_area_size[0] - 1) / 2.0)
-                ir = int(y + (search_area_size[0] + 1) / 2.0)
-                it = int(x - (search_area_size[1] - 1) / 2.0)
-                ib = int(x + (search_area_size[1] + 1) / 2.0)
-                ifr = int(z - (search_area_size[2] - 1) / 2.0)
-                iba = int(z + (search_area_size[2] + 1) / 2.0)
-                # picking the search area from frame b
-                window_b = frame_b[il:ir, it:ib, ifr:iba]
+    # Skip all-zero interrogation windows, matching `if np.any(window_a):`
+    mask = np.any(windows_a, axis=(-3, -2, -1))
+    if not np.any(mask):
+        if sig2noise_method is not None:
+            return u / dt[0], v / dt[1], w / dt[2], sig2noise
+        return u / dt[0], v / dt[1], w / dt[2]
 
-                # left, right, top, bottom, front, back indices of the interrogation window
-                # Sometimes the interrogation window cannot be placed in the middle of the search area, e.g.
-                # in the case of window_size=3 search_area_size=4. In this case the interrogation window
-                # is shifted 0.5 pixels to the left/top, which is achieved by rounding the indices
-                #  down during the int() conversion
-                il = int(y - (window_size[0] - 1) / 2)
-                ir = int(y + (window_size[0] + 1) / 2)
-                it = int(x - (window_size[1] - 1) / 2)
-                ib = int(x + (window_size[1] + 1) / 2)
-                ifr = int(z - (window_size[2] - 1) / 2)
-                iba = int(z + (window_size[2] + 1) / 2)
-                # picking the interrogation window from frame a
-                window_a = frame_a[il:ir, it:ib, ifr:iba]
+    if correlation_method != "fft":
+        raise ValueError("method is not implemented")
+    if sig2noise_method is not None and sig2noise_method not in (
+        "peak2peak",
+        "peak2mean",
+    ):
+        raise ValueError("wrong sig2noise_method")
 
-                if np.any(window_a):
-                    corr = correlate_windows(
-                        window_a,
-                        window_b,
-                        correlation_method=correlation_method,
-                        nfftx=nfftx,
-                        nffty=nffty,
-                        nfftz=nfftz,
+    active_a = windows_a[mask]
+    active_b = windows_b[mask]
+    n_active = active_a.shape[0]
+
+    nfftx_eff = (
+        nextpower2(search_area_size[0] + window_size[0]) if nfftx is None else nfftx
+    )
+    nffty_eff = (
+        nextpower2(search_area_size[1] + window_size[1]) if nffty is None else nffty
+    )
+    nfftz_eff = (
+        nextpower2(search_area_size[2] + window_size[2]) if nfftz is None else nfftz
+    )
+    fft_shape = (nfftx_eff, nffty_eff, nfftz_eff)
+
+    c0 = min(nfftx_eff, window_size[0] + search_area_size[0])
+    c1 = min(nffty_eff, window_size[1] + search_area_size[1])
+    c2 = min(nfftz_eff, window_size[2] + search_area_size[2])
+
+    # Cap transient correlation buffer memory at ~32 MB per chunk
+    bytes_per_vol = max(1, nfftx_eff * nffty_eff * nfftz_eff * 8)
+    target_bytes = 32 * 1024 * 1024
+    batch_size = max(1, min(n_active, target_bytes // bytes_per_vol))
+
+    u_active = np.zeros(n_active, dtype=np.float64)
+    v_active = np.zeros(n_active, dtype=np.float64)
+    w_active = np.zeros(n_active, dtype=np.float64)
+    if sig2noise_method is not None:
+        s2n_active = np.zeros(n_active, dtype=np.float64)
+
+    center_row = (search_area_size[0] + window_size[0] - 1) // 2
+    center_col = (search_area_size[1] + window_size[1] - 1) // 2
+    center_z = (search_area_size[2] + window_size[2] - 1) // 2
+    is_real_b = np.isrealobj(active_b)
+
+    for start in range(0, n_active, batch_size):
+        sl = slice(start, min(start + batch_size, n_active))
+        a_chunk = active_a[sl]
+        b_chunk = active_b[sl, ::-1, ::-1, ::-1]
+        if not is_real_b:
+            b_chunk = np.conj(b_chunk)
+
+        a_norm = a_chunk - a_chunk.mean(axis=(-3, -2, -1), keepdims=True)
+        b_norm = b_chunk - b_chunk.mean(axis=(-3, -2, -1), keepdims=True)
+
+        fft_workers = (
+            -1
+            if (
+                a_norm.shape[0] > 1
+                and a_norm.shape[0] * bytes_per_vol >= 2 * 1024 * 1024
+            )
+            else 1
+        )
+        f2a = rfftn(a_norm, s=fft_shape, axes=(-3, -2, -1), workers=fft_workers)
+        f2b = rfftn(b_norm, s=fft_shape, axes=(-3, -2, -1), workers=fft_workers)
+        if f2a.dtype == f2b.dtype:
+            f2a *= f2b
+            prod = f2a
+        else:
+            prod = f2a * f2b
+        corr_chunk = irfftn(
+            prod, s=fft_shape, axes=(-3, -2, -1), workers=fft_workers
+        )[:, :c0, :c1, :c2]
+
+        batch_len = corr_chunk.shape[0]
+        flat_idx = np.argmax(corr_chunk.reshape(batch_len, -1), axis=1)
+        p_i, p_j, p_z = np.unravel_index(flat_idx, (c0, c1, c2))
+
+        at_upper_edge = (p_i == c0 - 1) | (p_j == c1 - 1) | (p_z == c2 - 1)
+        p_i_p1 = np.minimum(p_i + 1, c0 - 1)
+        p_j_p1 = np.minimum(p_j + 1, c1 - 1)
+        p_z_p1 = np.minimum(p_z + 1, c2 - 1)
+
+        b_idx = np.arange(batch_len)
+        c = corr_chunk[b_idx, p_i, p_j, p_z]
+        cl = corr_chunk[b_idx, p_i - 1, p_j, p_z]
+        cr = corr_chunk[b_idx, p_i_p1, p_j, p_z]
+        cd = corr_chunk[b_idx, p_i, p_j - 1, p_z]
+        cu = corr_chunk[b_idx, p_i, p_j_p1, p_z]
+        cf = corr_chunk[b_idx, p_i, p_j, p_z - 1]
+        cb = corr_chunk[b_idx, p_i, p_j, p_z_p1]
+
+        row = np.zeros(batch_len, dtype=np.float64)
+        col = np.zeros(batch_len, dtype=np.float64)
+        z_pos = np.zeros(batch_len, dtype=np.float64)
+
+        if subpixel_method == "gaussian":
+            neg_mask = (
+                (c < 0)
+                | (cl < 0)
+                | (cr < 0)
+                | (cd < 0)
+                | (cu < 0)
+                | (cf < 0)
+                | (cb < 0)
+            )
+            g_mask = (~at_upper_edge) & (~neg_mask)
+            c_mask = (~at_upper_edge) & neg_mask
+
+            if np.any(g_mask):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    log_c = np.log(c[g_mask])
+                    log_cl = np.log(cl[g_mask])
+                    log_cr = np.log(cr[g_mask])
+                    log_cd = np.log(cd[g_mask])
+                    log_cu = np.log(cu[g_mask])
+                    log_cf = np.log(cf[g_mask])
+                    log_cb = np.log(cb[g_mask])
+                    row[g_mask] = p_i[g_mask] + (log_cl - log_cr) / (
+                        2 * log_cl - 4 * log_c + 2 * log_cr
+                    )
+                    col[g_mask] = p_j[g_mask] + (log_cd - log_cu) / (
+                        2 * log_cd - 4 * log_c + 2 * log_cu
+                    )
+                    z_pos[g_mask] = p_z[g_mask] + (log_cf - log_cb) / (
+                        2 * log_cf - 4 * log_c + 2 * log_cb
                     )
 
-                    # get subpixel approximation for peak position row and column index
-                    row, col, z = find_subpixel_peak_position(
-                        corr, subpixel_method=subpixel_method
+            if np.any(c_mask):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    row[c_mask] = (
+                        (p_i[c_mask] - 1) * cl[c_mask]
+                        + p_i[c_mask] * c[c_mask]
+                        + (p_i[c_mask] + 1) * cr[c_mask]
+                    ) / (cl[c_mask] + c[c_mask] + cr[c_mask])
+                    col[c_mask] = (
+                        (p_j[c_mask] - 1) * cd[c_mask]
+                        + p_j[c_mask] * c[c_mask]
+                        + (p_j[c_mask] + 1) * cu[c_mask]
+                    ) / (cd[c_mask] + c[c_mask] + cu[c_mask])
+                    z_pos[c_mask] = (
+                        (p_z[c_mask] - 1) * cf[c_mask]
+                        + p_z[c_mask] * c[c_mask]
+                        + (p_z[c_mask] + 1) * cb[c_mask]
+                    ) / (cf[c_mask] + c[c_mask] + cb[c_mask])
+
+        elif subpixel_method == "centroid":
+            valid = ~at_upper_edge
+            if np.any(valid):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    row[valid] = (
+                        (p_i[valid] - 1) * cl[valid]
+                        + p_i[valid] * c[valid]
+                        + (p_i[valid] + 1) * cr[valid]
+                    ) / (cl[valid] + c[valid] + cr[valid])
+                    col[valid] = (
+                        (p_j[valid] - 1) * cd[valid]
+                        + p_j[valid] * c[valid]
+                        + (p_j[valid] + 1) * cu[valid]
+                    ) / (cd[valid] + c[valid] + cu[valid])
+                    z_pos[valid] = (
+                        (p_z[valid] - 1) * cf[valid]
+                        + p_z[valid] * c[valid]
+                        + (p_z[valid] + 1) * cb[valid]
+                    ) / (cf[valid] + c[valid] + cb[valid])
+
+        elif subpixel_method == "parabolic":
+            valid = ~at_upper_edge
+            if np.any(valid):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    row[valid] = p_i[valid] + (cl[valid] - cr[valid]) / (
+                        2 * cl[valid] - 4 * c[valid] + 2 * cr[valid]
+                    )
+                    col[valid] = p_j[valid] + (cd[valid] - cu[valid]) / (
+                        2 * cd[valid] - 4 * c[valid] + 2 * cu[valid]
+                    )
+                    z_pos[valid] = p_z[valid] + (cf[valid] - cb[valid]) / (
+                        2 * cf[valid] - 4 * c[valid] + 2 * cb[valid]
                     )
 
-                    row -= (search_area_size[0] + window_size[0] - 1) // 2
-                    col -= (search_area_size[1] + window_size[1] - 1) // 2
-                    z -= (search_area_size[2] + window_size[2] - 1) // 2
+        row -= center_row
+        col -= center_col
+        z_pos -= center_z
 
-                    # get displacements, apply coordinate system definition
-                    u[k, m, l], v[k, m, l], w[k, m, l] = col, -row, -z
+        u_active[sl] = col
+        v_active[sl] = -row
+        w_active[sl] = -z_pos
 
-                    # get signal to noise ratio
-                    if sig2noise_method is not None:
-                        sig2noise[k, m, l] = sig2noise_ratio(
-                            corr, sig2noise_method=sig2noise_method, width=width
-                        )
+        if sig2noise_method == "peak2mean":
+            with np.errstate(divide="ignore", invalid="ignore"):
+                s2n_active[sl] = c / corr_chunk.mean(axis=(-3, -2, -1))
+        elif sig2noise_method == "peak2peak":
+            for idx in range(batch_len):
+                s2n_active[start + idx] = sig2noise_ratio(
+                    corr_chunk[idx], sig2noise_method="peak2peak", width=width
+                )
+
+    u[mask] = u_active
+    v[mask] = v_active
+    w[mask] = w_active
+    if sig2noise_method is not None:
+        sig2noise[mask] = s2n_active
 
     # return output if user wanted sig2noise information
     if sig2noise_method is not None:

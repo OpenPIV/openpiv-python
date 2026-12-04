@@ -1,5 +1,4 @@
 import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
 
 
 def replace_nans(array, max_iter, tol, kernel_size=2, method="disk"):
@@ -95,39 +94,44 @@ def replace_nans(array, max_iter, tol, kernel_size=2, method="disk"):
     # arrays which contain replaced values to check for convergence
     replaced_old = np.zeros(n_nans)
 
-    # broadcastable view of the kernel weights, one axis per array dimension
-    # plus one matching axis per kernel dimension (for the windowed reduction)
-    kernel_b = kernel.reshape((1,) * n_dim + kernel.shape)
-    window_axes = tuple(range(n_dim, 2 * n_dim))
+    # precompute non-zero kernel offsets and gather indices around NaNs only
+    nz_mask = kernel.ravel() != 0
+    kernel_nz = kernel.ravel()[nz_mask]
+    grid = np.indices(kernel.shape)
+    idx_tuple = tuple(
+        nan_indices[:, d:d + 1] + grid[d].ravel()[nz_mask][None, :]
+        for d in range(n_dim)
+    )
+
+    # NaN-pad once by kernel_size so out-of-bounds neighbours are excluded
+    # from both the weighted sum and its normalization, and update in-place.
+    padded = np.pad(
+        np.asarray(filled), kernel_size, mode="constant", constant_values=np.nan
+    )
+    padded_nan_idx = tuple((nan_indices + kernel_size).T)
 
     # make several passes
     # until we reach convergence
     for _ in range(max_iter):
         # note: identifying new nan indices and looping other the new indices
         # would give slightly different result
-
-        # NaN-pad by kernel_size so that out-of-bounds neighbours behave like
-        # the boundary check in the original per-element loop (i.e. they are
-        # excluded from both the weighted sum and its normalization).
-        padded = np.pad(np.asarray(filled), kernel_size, mode="constant",
-                         constant_values=np.nan)
-        # windows.shape == array.shape + kernel.shape: one (2*kernel_size+1)^n_dim
-        # neighbourhood per array element, vectorized instead of a per-NaN
-        # Python loop with a fresh np.meshgrid call each time.
-        windows = sliding_window_view(padded, kernel.shape)
+        windows = padded[idx_tuple]
 
         valid = ~np.isnan(windows)
-        weights = np.where(valid, kernel_b, 0)
-        non_nan = weights.sum(axis=window_axes)
-        weighted_sum = (np.where(valid, windows, 0) * kernel_b).sum(axis=window_axes)
+        weights = np.where(valid, kernel_nz, 0)
+        non_nan = weights.sum(axis=1)
+        weighted_sum = (np.where(valid, windows, 0) * kernel_nz).sum(axis=1)
 
         # convolution with the kernel; stays NaN where only NaNs are around
-        full_new = np.divide(weighted_sum, non_nan,
-                              out=np.full(array.shape, np.nan), where=non_nan > 0)
+        replaced_new = np.divide(
+            weighted_sum,
+            non_nan,
+            out=np.full(n_nans, np.nan),
+            where=non_nan > 0,
+        )
 
-        replaced_new = full_new[tuple(nan_indices.T)]
-
-        # bulk replace all new values in array
+        # bulk replace all new values in padded buffer and output array
+        padded[padded_nan_idx] = replaced_new
         filled[tuple(nan_indices.T)] = replaced_new
 
         # check if replaced elements are below a certain tolerance

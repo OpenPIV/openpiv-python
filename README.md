@@ -33,6 +33,8 @@ Click the link - thanks to BinderHub, Jupyter and Conda you can now get it in yo
     pip install uv
     uv pip install openpiv
 
+To include the optional Rust accelerator: `uv pip install "openpiv[rust]"`.
+
 ### Using pip (standard)
 
 Use PyPI: <https://pypi.python.org/pypi/OpenPIV>:
@@ -79,7 +81,13 @@ OpenPIV features a parallel dual-backend architecture designed for high throughp
 * **⚡ Parallel Rust Backend (`openpiv_rust`)**: Multithreaded execution across all CPU cores using Rayon and real-to-complex FFTW/RustFFT routines. Delivers up to **580x** faster outlier validation, **19x** faster subpixel peak interpolation and SNR calculation, **4-6x** faster windowing and FFT cross-correlation, and **3.7x** faster end-to-end PIV pipelines.
 * **🐍 Pure Python / SciPy Backend**: Complete, zero-dependency reference implementation that runs everywhere without a compiler.
 
-When you install OpenPIV from PyPI via `pip` or `uv`, pre-compiled binary wheels with the Rust acceleration backend are installed automatically.
+Plain `pip install openpiv` / `uv pip install openpiv` installs the pure Python/SciPy backend. To also get the pre-compiled Rust acceleration wheels, install the optional `rust` extra:
+
+    pip install "openpiv[rust]"
+    # or
+    uv pip install "openpiv[rust]"
+
+`backend="auto"` then uses Rust when the extra is installed and falls back to SciPy otherwise.
 
 ### Explicit Backend Control
 
@@ -230,7 +238,7 @@ If you use OpenPIV in your scientific research, please cite the persistent softw
   title        = {OpenPIV: Python and Rust Acceleration for Particle Image Velocimetry},
   year         = {2026},
   publisher    = {Zenodo},
-  version      = {v0.26.1},
+  version      = {v0.26.3},
   doi          = {10.5281/zenodo.593157},
   url          = {https://doi.org/10.5281/zenodo.593157}
 }

@@ -797,6 +797,13 @@ def fft_correlate_images(
             raise ImportError(
                 "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
             )
+        # The Rust kernels operate on batches of windows (n, h, w), while the
+        # public API also accepts a single 2D image pair. Promote 2D inputs and
+        # drop the batch axis again before returning.
+        was_2d = image_a.ndim == 2
+        if was_2d:
+            image_a = image_a[np.newaxis, ...]
+            image_b = image_b[np.newaxis, ...]
         if correlation_method == "linear":
             if normalized_correlation:
                 image_a = normalize_intensity(image_a)
@@ -815,16 +822,17 @@ def fft_correlate_images(
             corr = corr[fslice]
             if normalized_correlation:
                 corr = corr / (corr.shape[-2] * corr.shape[-1])
-            return corr
+            return corr[0] if was_2d else corr
         if correlation_method in ("circular", "circular_rust", "rust"):
             if normalized_correlation:
                 image_a = normalize_intensity(image_a)
                 image_b = normalize_intensity(image_b)
-            return openpiv_rust.fft_correlate_circular(
+            corr = openpiv_rust.fft_correlate_circular(
                 np.ascontiguousarray(image_a, dtype=np.float64),
                 np.ascontiguousarray(image_b, dtype=np.float64),
                 normalized_correlation=normalized_correlation,
             )
+            return corr[0] if was_2d else corr
 
     if normalized_correlation:
         # remove mean, divide by standard deviation
@@ -1180,10 +1188,21 @@ def extended_search_area_piv(
         mask = np.broadcast_to(mask, aa.shape)
         aa *= mask
 
-    corr = fft_correlate_images(aa, bb,
-                                correlation_method=correlation_method,
-                                normalized_correlation=normalized_correlation,
-                                backend=backend)
+        corr = fft_correlate_images(
+            aa, bb,
+            correlation_method=correlation_method,
+            normalized_correlation=False,
+            backend=backend,
+        )
+        if normalized_correlation:
+            corr = corr / (corr.shape[-2] * corr.shape[-1])
+    else:
+        corr = fft_correlate_images(
+            aa, bb,
+            correlation_method=correlation_method,
+            normalized_correlation=normalized_correlation,
+            backend=backend,
+        )
     if use_vectorized is True:
         u, v = vectorized_correlation_to_displacements(corr, n_rows, n_cols,
                                            subpixel_method=subpixel_method)

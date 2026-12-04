@@ -30,7 +30,20 @@ jobs:
       - name: Set up Python 3.12
         run: uv python install 3.12
 
-      - name: Install project dependencies
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install project and dev dependencies
         run: |
-          uv venv
-          uv pip install -e .
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -e . pytest ruff maturin
+
+      - name: Build & install openpiv_rust
+        run: |
+          source .venv/bin/activate
+          maturin develop --manifest-path crates/openpiv_rust/Cargo.toml --release
+
+      - name: Verify setup
+        run: |
+          .venv/bin/ruff check openpiv
+          .venv/bin/pytest openpiv/test -q
