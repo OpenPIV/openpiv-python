@@ -38,8 +38,9 @@ v0.27.0 - Dual-backend Rust/SciPy multi-pass hardening + fused Rust PIV pipeline
       (sliding windows + normalization + masking + batched FFT correlation + subpixel + sig2noise;
       correlation planes never cross FFI; dt; circular/linear; not use_vectorized) wired into
       pyprocess.extended_search_area_piv backend=rust/auto; registered normalize_intensity.
+    * W4 `rect_bivariate_spline` in multipass + W4-3 `precision='f32'`.
     * W4 FFT plan caching: thread-safe OnceLock<Mutex<HashMap<(usize,usize), Arc<...>>>> caches for
-      CircularEngine2D + FullEngine2D. (W4 optional f32 correlation path NOT included.)
+      CircularEngine2D + FullEngine2D. (W4 optional f32 correlation `precision='f32'` IS included.)
     * Bug fixes: openpiv.pyprocess.correlate_windows invalid method raised NameError/UnboundLocalError
       -> ValueError; vectorized_correlation_to_displacements "Found N bad peak(s)" print removed +
       invalid peaks de-duplicated + all-invalid check >= + mask_width exposed + no invalid-log warning;
