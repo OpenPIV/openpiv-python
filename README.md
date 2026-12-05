@@ -238,7 +238,7 @@ If you use OpenPIV in your scientific research, please cite the persistent softw
   title        = {OpenPIV: Python and Rust Acceleration for Particle Image Velocimetry},
   year         = {2026},
   publisher    = {Zenodo},
-  version      = {v0.26.3},
+  version      = {v0.26.4},
   doi          = {10.5281/zenodo.593157},
   url          = {https://doi.org/10.5281/zenodo.593157}
 }

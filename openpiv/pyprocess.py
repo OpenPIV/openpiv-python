@@ -808,8 +808,8 @@ def fft_correlate_images(
             image_b = image_b[np.newaxis, ...]
         if correlation_method == "linear":
             if normalized_correlation:
-                image_a = normalize_intensity(image_a)
-                image_b = normalize_intensity(image_b)
+                image_a = normalize_intensity(image_a, backend="scipy")
+                image_b = normalize_intensity(image_b, backend="scipy")
             corr = openpiv_rust.fft_correlate_linear(
                 np.ascontiguousarray(image_b, dtype=np.float64),
                 np.ascontiguousarray(image_a, dtype=np.float64),
@@ -827,8 +827,8 @@ def fft_correlate_images(
             return corr[0] if was_2d else corr
         if correlation_method in ("circular", "circular_rust", "rust"):
             if normalized_correlation:
-                image_a = normalize_intensity(image_a)
-                image_b = normalize_intensity(image_b)
+                image_a = normalize_intensity(image_a, backend="scipy")
+                image_b = normalize_intensity(image_b, backend="scipy")
             corr = openpiv_rust.fft_correlate_circular(
                 np.ascontiguousarray(image_a, dtype=np.float64),
                 np.ascontiguousarray(image_b, dtype=np.float64),
@@ -838,8 +838,8 @@ def fft_correlate_images(
 
     if normalized_correlation:
         # remove mean, divide by standard deviation
-        image_a = normalize_intensity(image_a)
-        image_b = normalize_intensity(image_b)
+        image_a = normalize_intensity(image_a, backend="scipy")
+        image_b = normalize_intensity(image_b, backend="scipy")
 
     s1 = np.array(image_a.shape[-2:])
     s2 = np.array(image_b.shape[-2:])
@@ -871,7 +871,7 @@ def fft_correlate_images(
     return corr
 
 
-def normalize_intensity(window):
+def normalize_intensity(window, backend: str = "auto"):
     """Normalize interrogation window or strided image of many windows,
        by removing the mean intensity value per window and dividing by 
        the standard deviation. Note: for small signals the standdeviation
@@ -881,14 +881,37 @@ def normalize_intensity(window):
 
     Parameters
     ----------
-    window :  2d np.ndarray
-        the interrogation window array
+    window :  2d np.ndarray or 3d np.ndarray
+        the interrogation window array, or a batch of windows of shape
+        (n_windows, window_height, window_width)
+
+    backend : string
+        'auto' (default, uses openpiv_rust when available), 'rust', or 'scipy'
 
     Returns
     -------
-    window :  2d np.ndarray
+    window :  2d np.ndarray or 3d np.ndarray
         the interrogation window array, with zero mean and variance 1
     """
+    if backend not in ("auto", "rust", "scipy", "python"):
+        raise ValueError(
+            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
+        )
+
+    use_rust = backend == "rust" or (
+        backend == "auto" and HAS_RUST and window.ndim == 3
+    )
+
+    if use_rust:
+        if not HAS_RUST:
+            raise ImportError(
+                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
+            )
+        return openpiv_rust.normalize_intensity(
+            np.ascontiguousarray(window, dtype=np.float64),
+            backend="rust",
+        )
+
     # Convert to float64 only if needed, otherwise work in-place
     if window.dtype != np.float64:
         window = window.astype(np.float64)

@@ -1,9 +1,9 @@
 cff-version: 1.2.0
 message: "If you use OpenPIV in your scientific research, please cite it as below."
 title: "OpenPIV: Python and Rust Acceleration for Particle Image Velocimetry"
-version: 0.26.3
+version: 0.26.4
 doi: 10.5281/zenodo.593157
-date-released: 2026-09-05
+date-released: 2026-12-04
 url: "https://github.com/OpenPIV/openpiv-python"
 repository-code: "https://github.com/OpenPIV/openpiv-python"
 license: GPL-3.0-or-later

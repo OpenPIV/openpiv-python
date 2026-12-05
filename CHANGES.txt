@@ -25,6 +25,7 @@ v0.25.5 - performance and correctness pass on validation.py and lib.py: vectoriz
     scipy.fft (~2-3x faster, identical results, no new dependency), use_vectorized now defaults to True in
     PIVSettings, and PIVSettings.__post_init__ validates windowsizes/overlap consistency.
 
+<<<<<<< HEAD
 v0.27.0 - Dual-backend Rust/SciPy multi-pass hardening + fused Rust PIV pipeline + docs
 
     * W3 perf/rust-windef-deform: Rust-accelerated window deformation (openpiv_rust.deform_image_2d,
@@ -51,3 +52,11 @@ v0.27.0 - Dual-backend Rust/SciPy multi-pass hardening + fused Rust PIV pipeline
       openpiv.process / openpiv.widim / sincinterp / piv references; docstring + rst fixes; 0-warning
       Sphinx build; pypandoc-binary; sphinx.ext.autosummary. Full test suite 0 warnings.
     * Version sync 0.27.0: pyproject.toml, crates/openpiv_rust/Cargo.toml, uv.lock, Cargo.lock.
+=======
+v0.26.4 - Rust acceleration aligned with the Python release: fixed `backend="auto"`
+    dispatch for single 2D image pairs; Rust-accelerated window deformation
+    (bilinear/cubic B-spline) with SciPy parity tests; pure-Python quick wins
+    (sparse-NaN `replace_nans`, up to ~190x); batched 3D PIV (~3.3-4.3x);
+    canonical AGENTS.md, CI lint/Rust/security gates; deterministic test data.
+
+>>>>>>> origin/master

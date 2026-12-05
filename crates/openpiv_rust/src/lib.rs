@@ -1139,7 +1139,9 @@ fn normalize_intensity_core(view: &numpy::ndarray::ArrayView3<f64>) -> numpy::nd
         .expect("normalize_intensity_core: reshape failed")
 }
 
-/// PyO3 wrapper for `normalize_intensity_core`.
+/// Normalize interrogation windows to zero mean and unit variance per window.
+/// Mirrors Python's normalize_intensity: converts to f64, copies, subtracts
+/// mean over last two axes, divides by population std (zero std -> zero output).
 #[pyfunction]
 #[pyo3(signature = (window, backend = "auto"))]
 fn normalize_intensity<'py>(
@@ -1149,8 +1151,42 @@ fn normalize_intensity<'py>(
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
     let _ = backend;
     let view = window.as_array();
-    let result = normalize_intensity_core(&view);
-    Ok(result.to_pyarray(py))
+    let (n, h, w) = (view.shape()[0], view.shape()[1], view.shape()[2]);
+    let win_size = h * w;
+    let mut out_vec = vec![0.0f64; n * win_size];
+
+    py.detach(|| {
+        out_vec
+            .par_chunks_mut(win_size)
+            .enumerate()
+            .for_each(|(win_idx, win_buf)| {
+                let win_view = view.slice(numpy::ndarray::s![win_idx, .., ..]);
+
+                // Compute mean over the window
+                let sum: f64 = win_view.iter().sum();
+                let mean = sum / win_size as f64;
+
+                // Compute population standard deviation (ddof=0, like numpy default)
+                let var: f64 = win_view
+                    .iter()
+                    .map(|&v| {
+                        let d = v - mean;
+                        d * d
+                    })
+                    .sum::<f64>()
+                    / win_size as f64;
+                let std = var.sqrt();
+
+                if std > 0.0 {
+                    for ((i, j), &v) in win_view.indexed_iter() {
+                        win_buf[i * w + j] = (v - mean) / std;
+                    }
+                }
+                // else: win_buf already zeros
+            });
+    });
+
+    out_vec.to_pyarray(py).reshape([n, h, w])
 }
 
 /// 1D causal+anticausal cubic B-spline IIR prefilter with `nearest` (edge-replicated)
@@ -1674,9 +1710,9 @@ fn openpiv_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(local_norm_median_val, m)?)?;
     m.add_function(wrap_pyfunction!(sig2noise_ratio, m)?)?;
     m.add_function(wrap_pyfunction!(sliding_window_array, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_intensity, m)?)?;
     m.add_function(wrap_pyfunction!(deform_image_2d, m)?)?;
     m.add_function(wrap_pyfunction!(extended_search_area_piv_2d, m)?)?;
-    m.add_function(wrap_pyfunction!(normalize_intensity, m)?)?;
     Ok(())
 }
 
