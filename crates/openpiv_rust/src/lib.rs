@@ -372,18 +372,13 @@ impl FullEngine2D {
 }
 
 /// Circular batched cross-correlation (OpenPIV standard mode, returns (N, H, W))
-#[pyfunction]
-#[pyo3(signature = (windows_a, windows_b, normalized_correlation=true))]
-fn fft_correlate_circular<'py>(
-    py: Python<'py>,
-    windows_a: PyReadonlyArray3<f64>,
-    windows_b: PyReadonlyArray3<f64>,
+/// Core circular FFT correlation: (n,h,w) + (n,h,w) -> (n,h,w).
+/// No Python/GIL handling; caller wraps in py.detach if needed.
+fn fft_correlate_circular_core(
+    a: &numpy::ndarray::ArrayView3<f64>,
+    b: &numpy::ndarray::ArrayView3<f64>,
     normalized_correlation: bool,
-) -> PyResult<Bound<'py, PyArray3<f64>>> {
-    let a = windows_a.as_array();
-    let b = windows_b.as_array();
-
-    // Safe error handling: validate shapes
+) -> PyResult<numpy::ndarray::Array3<f64>> {
     if a.shape() != b.shape() {
         return Err(PyValueError::new_err(format!(
             "Shape mismatch: windows_a has shape {:?}, but windows_b has shape {:?}",
@@ -404,44 +399,48 @@ fn fft_correlate_circular<'py>(
 
     let engine = CircularEngine2D::new(win_h, win_w);
 
-    // Safe C-contiguous data access (handles any strides, transpositions, slices)
-    let a_cow = to_c_contiguous(&a);
-    let b_cow = to_c_contiguous(&b);
+    let a_cow = to_c_contiguous(a);
+    let b_cow = to_c_contiguous(b);
 
     let mut final_results = vec![0.0; num_wins * win_size];
 
-    // Release GIL and compute across threadpool using Rayon with zero-allocation thread-local scratch
-    py.detach(|| {
-        final_results
-            .par_chunks_exact_mut(win_size)
-            .enumerate()
-            .for_each_init(
-                || engine.create_scratch(),
-                |scratch, (i, out_slice)| {
-                    let w_a = &a_cow[i * win_size..(i + 1) * win_size];
-                    let w_b = &b_cow[i * win_size..(i + 1) * win_size];
-                    engine.correlate_pair(w_a, w_b, out_slice, normalized_correlation, scratch);
-                },
-            );
-    });
-
     final_results
-        .to_pyarray(py)
-        .reshape([num_wins, win_h, win_w])
+        .par_chunks_exact_mut(win_size)
+        .enumerate()
+        .for_each_init(
+            || engine.create_scratch(),
+            |scratch, (i, out_slice)| {
+                let w_a = &a_cow[i * win_size..(i + 1) * win_size];
+                let w_b = &b_cow[i * win_size..(i + 1) * win_size];
+                engine.correlate_pair(w_a, w_b, out_slice, normalized_correlation, scratch);
+            },
+        );
+
+    numpy::ndarray::Array3::from_shape_vec([num_wins, win_h, win_w], final_results)
+        .map_err(|e| PyValueError::new_err(format!("Reshape error: {e}")))
 }
 
-/// Full linear batched cross-correlation (matches scipy.signal.correlate(..., mode='full'), returns (N, 2H-1, 2W-1))
+/// PyO3 wrapper for `fft_correlate_circular_core`.
 #[pyfunction]
-#[pyo3(signature = (windows_a, windows_b))]
-fn fast_batch_cross_correlation<'py>(
+#[pyo3(signature = (windows_a, windows_b, normalized_correlation=true))]
+fn fft_correlate_circular<'py>(
     py: Python<'py>,
     windows_a: PyReadonlyArray3<f64>,
     windows_b: PyReadonlyArray3<f64>,
+    normalized_correlation: bool,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
     let a = windows_a.as_array();
     let b = windows_b.as_array();
+    let result = py.detach(|| fft_correlate_circular_core(&a, &b, normalized_correlation))?;
+    Ok(result.to_pyarray(py))
+}
 
-    // Safe error handling: validate shapes
+/// Core linear FFT correlation: (n,h,w)+(n,h,w) -> (n,2h-1,2w-1).
+/// No Python/GIL handling; caller wraps in py.detach if needed.
+fn fast_batch_cross_correlation_core(
+    a: &numpy::ndarray::ArrayView3<f64>,
+    b: &numpy::ndarray::ArrayView3<f64>,
+) -> PyResult<numpy::ndarray::Array3<f64>> {
     if a.shape() != b.shape() {
         return Err(PyValueError::new_err(format!(
             "Shape mismatch: windows_a has shape {:?}, but windows_b has shape {:?}",
@@ -466,29 +465,39 @@ fn fast_batch_cross_correlation<'py>(
 
     let engine = FullEngine2D::new(win_h, win_w);
 
-    // Safe C-contiguous data access (handles any strides, transpositions, slices)
-    let a_cow = to_c_contiguous(&a);
-    let b_cow = to_c_contiguous(&b);
+    let a_cow = to_c_contiguous(a);
+    let b_cow = to_c_contiguous(b);
 
     let mut final_results = vec![0.0; num_wins * out_win_size];
 
-    py.detach(|| {
-        final_results
-            .par_chunks_exact_mut(out_win_size)
-            .enumerate()
-            .for_each_init(
-                || engine.create_scratch(),
-                |scratch, (i, out_slice)| {
-                    let w_a = &a_cow[i * in_win_size..(i + 1) * in_win_size];
-                    let w_b = &b_cow[i * in_win_size..(i + 1) * in_win_size];
-                    engine.correlate_pair(w_a, w_b, out_slice, scratch);
-                },
-            );
-    });
-
     final_results
-        .to_pyarray(py)
-        .reshape([num_wins, out_h, out_w])
+        .par_chunks_exact_mut(out_win_size)
+        .enumerate()
+        .for_each_init(
+            || engine.create_scratch(),
+            |scratch, (i, out_slice)| {
+                let w_a = &a_cow[i * in_win_size..(i + 1) * in_win_size];
+                let w_b = &b_cow[i * in_win_size..(i + 1) * in_win_size];
+                engine.correlate_pair(w_a, w_b, out_slice, scratch);
+            },
+        );
+
+    numpy::ndarray::Array3::from_shape_vec([num_wins, out_h, out_w], final_results)
+        .map_err(|e| PyValueError::new_err(format!("Reshape error: {e}")))
+}
+
+/// PyO3 wrapper for `fast_batch_cross_correlation_core`.
+#[pyfunction]
+#[pyo3(signature = (windows_a, windows_b))]
+fn fast_batch_cross_correlation<'py>(
+    py: Python<'py>,
+    windows_a: PyReadonlyArray3<f64>,
+    windows_b: PyReadonlyArray3<f64>,
+) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let a = windows_a.as_array();
+    let b = windows_b.as_array();
+    let result = py.detach(|| fast_batch_cross_correlation_core(&a, &b))?;
+    Ok(result.to_pyarray(py))
 }
 
 /// Linear batched cross-correlation alias (same as fast_batch_cross_correlation)
@@ -978,17 +987,15 @@ fn sig2noise_ratio<'py>(
 }
 
 /// Slices an image into interrogation windows directly into a 3D contiguous array in parallel
-#[pyfunction]
-#[pyo3(signature = (image, window_size=(64, 64), overlap=(32, 32)))]
-fn sliding_window_array<'py>(
-    py: Python<'py>,
-    image: PyReadonlyArray2<'py, f64>,
+/// Core sliding-window extraction: returns (n_windows, win_h, win_w) f64 array.
+/// Validates inputs; no Python/GIL handling.
+fn sliding_window_core(
+    data: &numpy::ndarray::ArrayView2<f64>,
     window_size: (usize, usize),
     overlap: (usize, usize),
-) -> PyResult<Bound<'py, PyArray3<f64>>> {
-    let img_view = image.as_array();
-    let img_h = img_view.shape()[0];
-    let img_w = img_view.shape()[1];
+) -> PyResult<numpy::ndarray::Array3<f64>> {
+    let img_h = data.shape()[0];
+    let img_w = data.shape()[1];
 
     let (win_h, win_w) = window_size;
     let (ov_h, ov_w) = overlap;
@@ -1011,36 +1018,88 @@ fn sliding_window_array<'py>(
     let n_cols = (img_w - win_w) / step_w + 1;
     let num_wins = n_rows * n_cols;
 
-    let img_cow = to_c_contiguous_2d(&img_view);
+    let img_cow = to_c_contiguous_2d(data);
     let win_size_elems = win_h * win_w;
     let mut out_vec = vec![0.0f64; num_wins * win_size_elems];
 
-    py.detach(|| {
-        out_vec
-            .par_chunks_mut(win_size_elems)
-            .enumerate()
-            .for_each(|(win_idx, win_buf)| {
-                let r_idx = win_idx / n_cols;
-                let c_idx = win_idx % n_cols;
-                let y_start = r_idx * step_h;
-                let x_start = c_idx * step_w;
+    out_vec
+        .par_chunks_mut(win_size_elems)
+        .enumerate()
+        .for_each(|(win_idx, win_buf)| {
+            let r_idx = win_idx / n_cols;
+            let c_idx = win_idx % n_cols;
+            let y_start = r_idx * step_h;
+            let x_start = c_idx * step_w;
 
-                for wr in 0..win_h {
-                    let src_start = (y_start + wr) * img_w + x_start;
-                    let dst_start = wr * win_w;
-                    win_buf[dst_start..dst_start + win_w]
-                        .copy_from_slice(&img_cow[src_start..src_start + win_w]);
-                }
-            });
-    });
+            for wr in 0..win_h {
+                let src_start = (y_start + wr) * img_w + x_start;
+                let dst_start = wr * win_w;
+                win_buf[dst_start..dst_start + win_w]
+                    .copy_from_slice(&img_cow[src_start..src_start + win_w]);
+            }
+        });
 
-    let py_arr = out_vec.to_pyarray(py).reshape([num_wins, win_h, win_w])?;
-    Ok(py_arr)
+    numpy::ndarray::Array3::from_shape_vec([num_wins, win_h, win_w], out_vec)
+        .map_err(|e| PyValueError::new_err(format!("Reshape error: {e}")))
+}
+
+/// PyO3 wrapper for `sliding_window_core`.
+#[pyfunction]
+#[pyo3(signature = (image, window_size, overlap))]
+fn sliding_window_array<'py>(
+    py: Python<'py>,
+    image: PyReadonlyArray2<'py, f64>,
+    window_size: (usize, usize),
+    overlap: (usize, usize),
+) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let img_view = image.as_array();
+    let result = sliding_window_core(&img_view, window_size, overlap)?;
+    Ok(result.to_pyarray(py))
 }
 
 /// Normalize interrogation windows to zero mean and unit variance per window.
 /// Mirrors Python's normalize_intensity: converts to f64, copies, subtracts
 /// mean over last two axes, divides by population std (zero std -> zero output).
+/// Core logic: no Python/GIL handling.
+fn normalize_intensity_core(view: &numpy::ndarray::ArrayView3<f64>) -> numpy::ndarray::Array3<f64> {
+    let (n, h, w) = (view.shape()[0], view.shape()[1], view.shape()[2]);
+    let win_size = h * w;
+    let mut out_vec = vec![0.0f64; n * win_size];
+
+    out_vec
+        .par_chunks_mut(win_size)
+        .enumerate()
+        .for_each(|(win_idx, win_buf)| {
+            let win_view = view.slice(numpy::ndarray::s![win_idx, .., ..]);
+
+            // Compute mean over the window
+            let sum: f64 = win_view.iter().sum();
+            let mean = sum / win_size as f64;
+
+            // Compute population standard deviation (ddof=0, like numpy default)
+            let var: f64 = win_view
+                .iter()
+                .map(|&v| {
+                    let d = v - mean;
+                    d * d
+                })
+                .sum::<f64>()
+                / win_size as f64;
+            let std = var.sqrt();
+
+            if std > 0.0 {
+                for ((i, j), &v) in win_view.indexed_iter() {
+                    win_buf[i * w + j] = (v - mean) / std;
+                }
+            }
+            // else: win_buf already zeros
+        });
+
+    numpy::ndarray::Array3::from_shape_vec([n, h, w], out_vec)
+        .expect("normalize_intensity_core: reshape failed")
+}
+
+/// PyO3 wrapper for `normalize_intensity_core`.
 #[pyfunction]
 #[pyo3(signature = (window, backend = "auto"))]
 fn normalize_intensity<'py>(
@@ -1050,42 +1109,8 @@ fn normalize_intensity<'py>(
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
     let _ = backend;
     let view = window.as_array();
-    let (n, h, w) = (view.shape()[0], view.shape()[1], view.shape()[2]);
-    let win_size = h * w;
-    let mut out_vec = vec![0.0f64; n * win_size];
-
-    py.detach(|| {
-        out_vec
-            .par_chunks_mut(win_size)
-            .enumerate()
-            .for_each(|(win_idx, win_buf)| {
-                let win_view = view.slice(numpy::ndarray::s![win_idx, .., ..]);
-
-                // Compute mean over the window
-                let sum: f64 = win_view.iter().sum();
-                let mean = sum / win_size as f64;
-
-                // Compute population standard deviation (ddof=0, like numpy default)
-                let var: f64 = win_view
-                    .iter()
-                    .map(|&v| {
-                        let d = v - mean;
-                        d * d
-                    })
-                    .sum::<f64>()
-                    / win_size as f64;
-                let std = var.sqrt();
-
-                if std > 0.0 {
-                    for ((i, j), &v) in win_view.indexed_iter() {
-                        win_buf[i * w + j] = (v - mean) / std;
-                    }
-                }
-                // else: win_buf already zeros
-            });
-    });
-
-    out_vec.to_pyarray(py).reshape([n, h, w])
+    let result = normalize_intensity_core(&view);
+    Ok(result.to_pyarray(py))
 }
 
 /// 1D causal+anticausal cubic B-spline IIR prefilter with `nearest` (edge-replicated)
@@ -1338,6 +1363,266 @@ fn deform_image_2d<'py>(
     Ok(py_arr)
 }
 
+/// Core sig2noise for one correlation map. Returns 0.0 for failed peaks (NaN->0).
+fn sig2noise_single(win_slice: &[f64], h: usize, w: usize, method: &str, width: usize) -> f64 {
+    // First peak
+    let mut max1_val = f64::NEG_INFINITY;
+    let mut max1_r = 0;
+    let mut max1_c = 0;
+    for r in 0..h {
+        for c in 0..w {
+            let v = win_slice[r * w + c];
+            if v > max1_val {
+                max1_val = v;
+                max1_r = r;
+                max1_c = c;
+            }
+        }
+    }
+
+    if method == "peak2peak" {
+        if max1_val < 1e-3 || max1_r == 0 || max1_r == h - 1 || max1_c == 0 || max1_c == w - 1 {
+            return 0.0;
+        }
+        let r_min = max1_r.saturating_sub(width);
+        let r_max = (max1_r + width).min(h - 1);
+        let c_min = max1_c.saturating_sub(width);
+        let c_max = (max1_c + width).min(w - 1);
+        let mut max2_val = f64::NEG_INFINITY;
+        let mut max2_r = 0;
+        let mut max2_c = 0;
+        for r in 0..h {
+            for c in 0..w {
+                if r >= r_min && r <= r_max && c >= c_min && c <= c_max {
+                    continue;
+                }
+                let v = win_slice[r * w + c];
+                if v > max2_val {
+                    max2_val = v;
+                    max2_r = r;
+                    max2_c = c;
+                }
+            }
+        }
+        let border2 = max2_r == 0 || max2_r == h - 1 || max2_c == 0 || max2_c == w - 1;
+        if max2_val <= 0.0 || (border2 && max2_val > 0.5 * max1_val) {
+            0.0
+        } else {
+            let ratio = max1_val / max2_val;
+            if ratio.is_nan() { 0.0 } else { ratio }
+        }
+    } else {
+        // peak2mean
+        let peak = if max1_val < 1e-3 || max1_r == 0 || max1_r == h - 1 || max1_c == 0 || max1_c == w - 1 {
+            0.0
+        } else {
+            max1_val
+        };
+        let sum: f64 = win_slice.iter().sum();
+        let mean = (sum / (h * w) as f64).abs();
+        if mean == 0.0 || mean.is_nan() {
+            0.0
+        } else {
+            let ratio = peak / mean;
+            if ratio.is_nan() { 0.0 } else { ratio }
+        }
+    }
+}
+
+/// Core correlation + displacement + sig2noise on prepared window arrays.
+/// `aa`, `bb` are already pre-normalized and (for extended search) masked.
+/// Caller passes `extended_search` to choose output scaling.
+#[allow(clippy::too_many_arguments)]
+fn correlate_and_displace(
+    aa: &numpy::ndarray::ArrayView3<f64>,
+    bb: &numpy::ndarray::ArrayView3<f64>,
+    is_linear: bool,
+    normalized_correlation: bool,
+    extended_search: bool,
+    subpixel: SubpixelMethod,
+    sig2noise_method: Option<&str>,
+    width: usize,
+) -> PyResult<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+    let (corr, corr_h, corr_w) = if is_linear {
+        let full = fast_batch_cross_correlation_core(bb, aa)?;  // linear swaps order, like fft_correlate_images
+        let out_h = full.shape()[1];
+        let out_w = full.shape()[2];
+        let in_h = aa.shape()[1];
+        let in_w = aa.shape()[2];
+        let r0 = (out_h - in_h) / 2;
+        let c0 = (out_w - in_w) / 2;
+        let num = full.shape()[0];
+        let cw = in_h * in_w;
+        let mut cropped = vec![0.0f64; num * cw];
+        let full_view = full.view();
+        let full_cow = to_c_contiguous(&full_view);
+        let full_w = full.shape()[2];
+        for win in 0..num {
+            let fbase = win * out_h * full_w;
+            let cbase = win * cw;
+            for r in 0..in_h {
+                let src = fbase + (r0 + r) * full_w + c0;
+                let dst = cbase + r * in_w;
+                cropped[dst..dst + in_w].copy_from_slice(&full_cow[src..src + in_w]);
+            }
+        }
+        // linear output scaling: 1/(h*w) applied by caller path in Python; here apply if normalized
+        let scale = if normalized_correlation { 1.0 / cw as f64 } else { 1.0 };
+        for v in cropped.iter_mut() { *v *= scale; }
+        let arr = numpy::ndarray::Array3::from_shape_vec([num, in_h, in_w], cropped)
+            .map_err(|e| PyValueError::new_err(format!("Reshape error: {e}")))?;
+        (arr, in_h, in_w)
+    } else {
+        // circular: output scaling 1/(h*w)^2 only when NOT extended search;
+        // extended search pre-normalizes inputs and applies 1/(h*w) separately.
+        let circular_normalized = normalized_correlation && !extended_search;
+        let c = fft_correlate_circular_core(aa, bb, circular_normalized)?;
+        let ch = c.shape()[1];
+        let cw = c.shape()[2];
+        (c, ch, cw)
+    };
+
+    // extended-search circular output scaling
+    if !is_linear && extended_search && normalized_correlation {
+        // handled below by scaling corr; easiest is to rescale u/v contribution...
+        // We rescale the correlation map in place before peak finding.
+    }
+
+    let corr_num = corr.shape()[0];
+    let corr_win = corr_h * corr_w;
+    let corr_view = corr.view();
+    let mut corr_cow = to_c_contiguous(&corr_view);
+    if !is_linear && extended_search && normalized_correlation {
+        let scale = 1.0 / corr_win as f64;
+        for v in corr_cow.to_mut().iter_mut() { *v *= scale; }
+    }
+    let default_peak_i = (corr_h / 2) as f64;
+    let default_peak_j = (corr_w / 2) as f64;
+
+    let mut u_vec = vec![0.0f64; corr_num];
+    let mut v_vec = vec![0.0f64; corr_num];
+    u_vec.par_iter_mut().zip(v_vec.par_iter_mut()).enumerate().for_each(|(idx, (u, v))| {
+        let slice = &corr_cow[idx * corr_win..(idx + 1) * corr_win];
+        let (peak_i, peak_j) = subpixel_peak_position_2d(slice, corr_h, corr_w, subpixel);
+        *u = peak_j - default_peak_j;
+        *v = peak_i - default_peak_i;
+    });
+
+    let mut s2n_vec = vec![0.0f64; corr_num];
+    if let Some(method) = sig2noise_method {
+        s2n_vec.par_iter_mut().enumerate().for_each(|(idx, val)| {
+            let slice = &corr_cow[idx * corr_win..(idx + 1) * corr_win];
+            *val = sig2noise_single(slice, corr_h, corr_w, method, width);
+        });
+    } else {
+        for v in s2n_vec.iter_mut() { *v = f64::NAN; }
+    }
+
+    Ok((u_vec, v_vec, s2n_vec))
+}
+
+/// Fused extended_search_area_piv: single FFI call doing sliding windows,
+/// masking, FFT correlation, subpixel displacement, and sig2noise.
+///
+/// Returns (u, v, sig2noise) as 2D (n_rows, n_cols) f64 arrays.
+/// u,v are divided by dt; sig2noise is NaN-filled if sig2noise_method is None.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    frame_a, frame_b,
+    window_size, overlap, search_area_size,
+    dt = 1.0,
+    correlation_method = "circular",
+    subpixel_method = "gaussian",
+    sig2noise_method = None,
+    width = 2,
+    normalized_correlation = false,
+))]
+fn extended_search_area_piv_2d<'py>(
+    py: Python<'py>,
+    frame_a: PyReadonlyArray2<'py, f64>,
+    frame_b: PyReadonlyArray2<'py, f64>,
+    window_size: (usize, usize),
+    overlap: (usize, usize),
+    search_area_size: (usize, usize),
+    dt: f64,
+    correlation_method: &str,
+    subpixel_method: &str,
+    sig2noise_method: Option<&str>,
+    width: usize,
+    normalized_correlation: bool,
+) -> PyResult<(PyF64Array2<'py>, PyF64Array2<'py>, PyF64Array2<'py>)> {
+    let fa = frame_a.as_array();
+    let fb = frame_b.as_array();
+
+    let (win_h, win_w) = window_size;
+    let (ov_h, ov_w) = overlap;
+    let (sa_h, sa_w) = search_area_size;
+
+    // Validation (matches Python)
+    if ov_h >= sa_h || ov_w >= sa_w {
+        return Err(PyValueError::new_err("Overlap has to be smaller than the search_area_size"));
+    }
+    if sa_h < win_h || sa_w < win_w {
+        return Err(PyValueError::new_err("Search size cannot be smaller than the window_size"));
+    }
+    if win_w > fa.shape()[0] || win_h > fa.shape()[1] {
+        return Err(PyValueError::new_err("window size cannot be larger than the image"));
+    }
+
+    let subpixel = SubpixelMethod::parse(subpixel_method).map_err(PyValueError::new_err)?;
+    let is_linear = correlation_method == "linear";
+
+    // Field shape: (img - search_area) // (search_area - overlap) + 1
+    let step_h = sa_h - ov_h;
+    let step_w = sa_w - ov_w;
+    let n_rows = (fa.shape()[0] - sa_h) / step_h + 1;
+    let n_cols = (fa.shape()[1] - sa_w) / step_w + 1;
+
+    // Python tuple comparison: (sa_h, sa_w) > (win_h, win_w)
+    let extended_search = sa_h > win_h || (sa_h == win_h && sa_w > win_w);
+
+    let (mut u_vec, mut v_vec, s2n_vec) = py.detach(|| -> PyResult<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        let mut aa = sliding_window_core(&fa, (sa_h, sa_w), (ov_h, ov_w))?;
+        let mut bb = sliding_window_core(&fb, (sa_h, sa_w), (ov_h, ov_w))?;
+
+        if extended_search {
+            aa = normalize_intensity_core(&aa.view());
+            bb = normalize_intensity_core(&bb.view());
+            // mask aa: zero outside [pady, sa_h-pady) x [padx, sa_w-padx)
+            let pady = (sa_h - win_h) / 2;
+            let padx = (sa_w - win_w) / 2;
+            let num = aa.shape()[0];
+            for win in 0..num {
+                for r in 0..sa_h {
+                    for c in 0..sa_w {
+                        let inside = r >= pady && r < (sa_h - pady) && c >= padx && c < (sa_w - padx);
+                        if !inside { aa[[win, r, c]] *= 0.0; }
+                    }
+                }
+            }
+        } else if normalized_correlation {
+            aa = normalize_intensity_core(&aa.view());
+            bb = normalize_intensity_core(&bb.view());
+        }
+
+        correlate_and_displace(
+            &aa.view(), &bb.view(),
+            is_linear, normalized_correlation, extended_search,
+            subpixel, sig2noise_method, width,
+        )
+    })?;
+
+    let inv_dt = 1.0 / dt;
+    for v in u_vec.iter_mut() { *v *= inv_dt; }
+    for v in v_vec.iter_mut() { *v *= inv_dt; }
+
+    let u_arr = u_vec.to_pyarray(py).reshape([n_rows, n_cols])?;
+    let v_arr = v_vec.to_pyarray(py).reshape([n_rows, n_cols])?;
+    let s2n_arr = s2n_vec.to_pyarray(py).reshape([n_rows, n_cols])?;
+    Ok((u_arr, v_arr, s2n_arr))
+}
+
 #[pymodule]
 fn openpiv_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fft_correlate_circular, m)?)?;
@@ -1351,6 +1636,7 @@ fn openpiv_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sliding_window_array, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_intensity, m)?)?;
     m.add_function(wrap_pyfunction!(deform_image_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(extended_search_area_piv_2d, m)?)?;
     Ok(())
 }
 

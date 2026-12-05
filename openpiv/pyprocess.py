@@ -1182,6 +1182,32 @@ def extended_search_area_piv(
     if backend not in ("auto", "rust", "scipy", "python"):
         raise ValueError(f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'.")
 
+    # Fused single-FFI-call Rust path: one call does sliding windows, masking,
+    # FFT correlation, subpixel displacement, and sig2noise.
+    use_rust_fused = (
+        backend == "rust" or (backend == "auto" and HAS_RUST)
+    ) and correlation_method in ("circular", "linear") and not use_vectorized
+    if use_rust_fused:
+        if not HAS_RUST:
+            raise ImportError(
+                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
+            )
+        fa = np.ascontiguousarray(frame_a, dtype=np.float64)
+        fb = np.ascontiguousarray(frame_b, dtype=np.float64)
+        u, v, sig2noise = openpiv_rust.extended_search_area_piv_2d(
+            fa, fb,
+            tuple(int(x) for x in window_size),
+            tuple(int(x) for x in overlap),
+            tuple(int(x) for x in search_area_size),
+            dt=dt,
+            correlation_method=correlation_method,
+            subpixel_method=subpixel_method,
+            sig2noise_method=sig2noise_method,
+            width=int(width),
+            normalized_correlation=normalized_correlation,
+        )
+        return u, v, sig2noise
+
     # get field shape
     n_rows, n_cols = get_field_shape(frame_a.shape, search_area_size, overlap)
 
