@@ -46,8 +46,8 @@ def opening_method(original_image, kernel_size, iterations=1, thresh_factor=1.1)
 
     thresh_factor : float
         Used to mask big particles, default = 1.1
-        Mask condition is defined as :
-            pixel value > thresh_factor * local average intensity
+        Mask condition is defined as
+        ``pixel value > thresh_factor * local average intensity``
 
 
     Returns

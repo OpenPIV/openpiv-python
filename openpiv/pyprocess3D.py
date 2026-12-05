@@ -324,7 +324,9 @@ def sig2noise_ratio(corr, sig2noise_method="peak2peak", width=2):
 
     # avoid dividing by zero
     try:
-        sig2noise = corr_max1 / corr_max2
+        # zero second peak -> inf/undefined sig2noise; don't emit a warning
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sig2noise = corr_max1 / corr_max2
     except ValueError:
         sig2noise = np.inf
 

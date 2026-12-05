@@ -40,6 +40,7 @@ Contents:
    src/masking
    src/developers
    src/fft_correlation_backends
+   src/python_vs_rust_backend
    src/api_reference
    src/faq
 

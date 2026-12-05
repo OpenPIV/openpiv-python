@@ -2,60 +2,49 @@ import numpy as np
 
 
 def replace_nans(array, max_iter, tol, kernel_size=2, method="disk"):
-    """Replace NaN elements in an array using an iterative image inpainting
-        algorithm.
+    """Replace NaN elements in an array using an iterative image inpainting algorithm.
 
-      The algorithm is the following:
+    The algorithm is the following:
 
-      1) For each element in the input array, replace it by a weighted average
-         of the neighbouring elements which are not NaN themselves. The weights
-         depend on the method type. See Methods below.
+    1. For each element in the input array, replace it by a weighted average
+       of the neighbouring elements which are not NaN themselves. The weights
+       depend on the method type. See `method` below.
 
-      2) Several iterations are needed if there are adjacent NaN elements.
-         If this is the case, information is "spread" from the edges of the
-         missing regions iteratively, until the variation is below a certain
-         threshold.
+    2. Several iterations are needed if there are adjacent NaN elements.
+       If this is the case, information is "spread" from the edges of the
+       missing regions iteratively, until the variation is below a certain
+       threshold.
 
-      Methods:
-        localmean - A square kernel where all elements have the same weight.
-        disk - A circular kernel where all elements have the same weight.
-        distance - A circular kernel where the weight of each element depends
-                 on its distance from the center of the kernel. The weights
-                 are given by a function of the form:
-                   w_i = 1 - (d_i / d_max)^2
-                 where d_i is the distance from the center, and d_max is the
-                 distance of the element farthest from the center.
-                 This method requires SciPy.
+    Parameters
+    ----------
+    array : 2d or 3d np.ndarray
+        an array containing NaN elements that have to be replaced
+        if array is a masked array (numpy.ma.MaskedArray), then
+        the mask is reapplied after the replacement
+    max_iter : int
+        the number of iterations
+    tol : float
+        On each iteration check if the mean square difference between
+        values of replaced elements is below a certain tolerance `tol`
+    kernel_size : int
+        the size of the kernel, default is 2
+    method : str
+        the method used to replace invalid values. Valid options are
+        `localmean`, `disk`, and `distance`:
 
-      Parameters
-      ----------
+        * ``localmean`` - a square kernel where all elements have the same weight.
+        * ``disk`` - a circular kernel where all elements have the same weight.
+        * ``distance`` - a circular kernel where the weight of each element
+          depends on its distance from the center of the kernel. The weights
+          are given by ``w_i = 1 - (d_i / d_max)^2`` where ``d_i`` is the
+          distance from the center, and ``d_max`` is the distance of the
+          element farthest from the center. This method requires SciPy.
 
-      array : 2d or 3d np.ndarray
-          an array containing NaN elements that have to be replaced
-          if array is a masked array (numpy.ma.MaskedArray), then
-          the mask is reapplied after the replacement
-
-      max_iter : int
-          the number of iterations
-
-      tol : float
-          On each iteration check if the mean square difference between
-          values of replaced elements is below a certain tolerance `tol`
-
-      kernel_size : int
-          the size of the kernel, default is 1
-
-      method : str
-          the method used to replace invalid values. Valid options are
-          `localmean`, `disk`, and `distance`.
-
-      Returns
-      -------
-
-      filled : 2d or 3d np.ndarray
-          a copy of the input array, where NaN elements have been replaced.
-
-      """
+    Returns
+    -------
+    filled : 2d or 3d np.ndarray
+        a copy of the input array, where NaN elements have been replaced.
+    """
     # Check if there are any NaNs to replace
     if not np.any(np.isnan(array)):
         return array.copy()

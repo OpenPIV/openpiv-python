@@ -752,18 +752,20 @@ def fft_correlate_images(
     The 2D FFT should be applied to the last two axes (-2,-1) and the
     zero axis is the number of the interrogation window
     This should also work out of the box for rectangular windows.
+
     Parameters
     ----------
-    image_a : 3d np.ndarray, first dimension is the number of windows,
-        and two last dimensions are interrogation windows of the first image
-
-    image_b : similar
+    image_a : 3d np.ndarray
+        first dimension is the number of windows, and two last dimensions
+        are interrogation windows of the first image
+    image_b : 3d np.ndarray
+        similar to image_a
 
     correlation_method : string
         one of the three methods implemented: 'circular' or 'linear'
         [default: 'circular'].
 
-    normalized_correlation : string
+    normalized_correlation : bool
         decides whether normalized correlation is done or not: True or False
         [default: True].
 
@@ -904,36 +906,36 @@ def normalize_intensity(window):
 def correlate_windows(window_a, window_b, correlation_method="fft",
                       convolve2d = conv_, rfft2 = rfft2_, irfft2 = irfft2_):
     """Compute correlation function between two interrogation windows.
+
     The correlation function can be computed by using the correlation
     theorem to speed up the computation.
+
     Parameters
     ----------
     window_a : 2d np.ndarray
         a two dimensions array for the first interrogation window
-        
     window_b : 2d np.ndarray
         a two dimensions array for the second interrogation window
-        
-    correlation_method : string, methods currently implemented:
-            'circular' - FFT based without zero-padding
-            'linear' -  FFT based with zero-padding
-            'direct' -  linear convolution based
-            Default is 'fft', which is much faster.
-
+    correlation_method : string
+        methods currently implemented:
+        'circular' - FFT based without zero-padding
+        'linear' - FFT based with zero-padding
+        'direct' - linear convolution based
+        Default is 'fft', which is much faster.
     convolve2d : function
         function used for 2d convolutions
-    
     rfft2 : function
         function used for rfft2
-    
     irfft2 : function
         function used for irfft2
-        
+
     Returns
     -------
     corr : 2d np.ndarray
         a two dimensions array for the correlation function.
-        
+
+    Notes
+    -----
     Note that due to the wish to use 2^N windows for faster FFT
     we use a slightly different convention for the size of the
     correlation map. The theory says it is M+N-1, and the
@@ -963,7 +965,10 @@ def correlate_windows(window_a, window_b, correlation_method="fft",
     elif correlation_method == "direct":
         corr = convolve2d(window_a, window_b[::-1, ::-1], "full")
     else:
-        print(f"correlation method {correlation_method } is not implemented")
+        raise ValueError(
+            f"correlation method {correlation_method!r} is not implemented; "
+            "choose from 'circular', 'fft', 'linear', or 'direct'"
+        )
 
     return corr/(corr.shape[-2]*corr.shape[-1])
 
@@ -990,26 +995,6 @@ def fft_correlate_windows(window_a, window_b,
     
     irfft2 : function
         function used for irfft2
-        
-    # from Stackoverflow:
-    from scipy import linalg
-    import numpy as np
-    # works for rectangular windows as well
-    x = [[1 , 0 , 0 , 0] , [0 , -1 , 0 , 0] , [0 , 0 , 3 , 0] ,
-        [0 , 0 , 0 , 1], [0 , 0 , 0 , 1]]
-    x = np.array(x,dtype=np.float64)
-    y = [[4 , 5] , [3 , 4]]
-    y = np.array(y)
-    print ("conv:" ,  signal.convolve2d(x , y , 'full'))
-    s1 = np.array(x.shape)
-    s2 = np.array(y.shape)
-    size = s1 + s2 - 1
-    fsize = 2 ** np.ceil(np.log2(size)).astype(int)
-    fslice = tuple([slice(0, int(sz)) for sz in size])
-    new_x = np.fft.fft2(x , fsize)
-    new_y = np.fft.fft2(y , fsize)
-    result = np.fft.ifft2(new_x*new_y)[fslice].copy()
-    print("fft for my method:" , np.array(result.real, np.int32))
     """
     s1 = np.array(window_a.shape)
     s2 = np.array(window_b.shape)
@@ -1264,11 +1249,19 @@ def correlation_to_displacement(corr, n_rows, n_cols,
     window using the convention that the size of the correlation map
     is 2N -1 where N is the size of the largest interrogation window
     (in frame B) that is called search_area_size
-    Inputs:
-        corr : 3D nd.array
-            contains output of the fft_correlate_images
-        n_rows, n_cols : number of interrogation windows, output of the
-            get_field_shape
+
+    Parameters
+    ----------
+    corr : 3D nd.array
+        contains output of the fft_correlate_images
+    n_rows : int
+        number of interrogation windows in a row, output of get_field_shape
+    n_cols : int
+        number of interrogation windows in a column, output of get_field_shape
+    subpixel_method : str
+        subpixel estimator: 'gaussian', 'centroid', or 'parabolic'
+    backend : str
+        'auto', 'rust', 'scipy', or 'python'
     """
     if subpixel_method not in ("gaussian", "centroid", "parabolic"):
         raise ValueError(f"Method not implemented {subpixel_method}")
@@ -1316,11 +1309,12 @@ def correlation_to_displacement(corr, n_rows, n_cols,
     return (u, v)
 
 
-def vectorized_correlation_to_displacements(corr: np.ndarray, 
+def vectorized_correlation_to_displacements(corr: np.ndarray,
                                             n_rows: Optional[int]=None,
                                             n_cols: Optional[int]=None,
                                             subpixel_method: str='gaussian',
-                                            eps: float=1e-7
+                                            eps: float=1e-7,
+                                            mask_width: int=1,
 ):
     """
     Correlation maps are converted to displacement for each interrogation
@@ -1353,17 +1347,23 @@ def vectorized_correlation_to_displacements(corr: np.ndarray,
     peaks1_i, peaks1_j = peaks_x, peaks_y
     
     # peak checking
-    if subpixel_method in ("gaussian", "centroid", "parabolic"):
-        mask_width = 1
-    invalid = list(np.where(peaks1_i < mask_width)[0])
-    invalid += list(np.where(peaks1_i > corr.shape[1] - mask_width - 1)[0])
-    invalid += list(np.where(peaks1_j < mask_width - 0)[0])
-    invalid += list(np.where(peaks1_j > corr.shape[2] - mask_width - 1)[0])
+    # `mask_width`: distance in pixels from the correlation border; peaks within
+    # it can't provide the +/-1 neighbours needed for subpixel -> invalid.
+    # windows whose peak is on/near the correlation border can't provide the
+    # +/-1 neighbours needed for subpixel fitting -> mark invalid (distinct set,
+    # so a window counted once per failed border check isn't double-counted)
+    invalid = sorted(set(
+        list(np.where(peaks1_i < mask_width)[0])
+        + list(np.where(peaks1_i > corr.shape[1] - mask_width - 1)[0])
+        + list(np.where(peaks1_j < mask_width)[0])
+        + list(np.where(peaks1_j > corr.shape[2] - mask_width - 1)[0])
+    ))
     peaks1_i[invalid] = corr.shape[1] // 2 # temp. so no errors would be produced
     peaks1_j[invalid] = corr.shape[2] // 2
-    
-    print(f"Found {len(invalid)} bad peak(s)")
-    if len(invalid) == corr.shape[0]: # in case something goes horribly wrong 
+
+    # no noisy `print`; invalid windows are returned as NaN and handled
+    # downstream by `filters.replace_outliers`. (count available via `invalid`)
+    if len(invalid) >= corr.shape[0]: # in case something goes horribly wrong
         return np.zeros((np.size(corr, 0), 2))*np.nan
     
     #points
@@ -1388,10 +1388,13 @@ def vectorized_correlation_to_displacements(corr: np.ndarray,
         #c_ = np.delete(c, inv)
         #cu_, cd_ = np.delete(cu, inv), np.delete(cd, inv)
         
-        nom1 = log(cl) - log(cr)
-        den1 = 2 * log(cl) - 4 * log(c) + 2 * log(cr)
-        nom2 = log(cd) - log(cu)
-        den2 = 2 * log(cd) - 4 * log(c) + 2 * log(cu)
+        # log of non-positive correlation values would emit RuntimeWarning;
+        # those windows are recovered below by a 3-point parabolic fallback.
+        with np.errstate(invalid="ignore", divide="ignore"):
+            nom1 = log(cl) - log(cr)
+            den1 = 2 * log(cl) - 4 * log(c) + 2 * log(cr)
+            nom2 = log(cd) - log(cu)
+            den2 = 2 * log(cd) - 4 * log(c) + 2 * log(cu)
         shift_i = np.divide(
             nom1, den1,
             out=np.zeros_like(nom1),
@@ -1402,10 +1405,9 @@ def vectorized_correlation_to_displacements(corr: np.ndarray,
             out=np.zeros_like(nom2),
             where=(den2 != 0.0)
         )
-        
-        if len(inv) >= 1: 
-            print(f'Found {len(inv)} negative correlation indices resulting in NaNs\n'+
-                   'Fallback for negative indices is a 3 point parabolic curve method')
+
+        if len(inv) >= 1:
+            # non-positive correlation at peak/neighbours -> 3-point parabolic
             shift_i[inv] = (cl[inv] - cr[inv]) / (2 * cl[inv] - 4 * c[inv] + 2 * cr[inv])
             shift_j[inv] = (cd[inv] - cu[inv]) / (2 * cd[inv] - 4 * c[inv] + 2 * cu[inv])
             

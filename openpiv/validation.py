@@ -214,8 +214,10 @@ def local_median_val(
     the absolute difference with the local median is greater than a user
     specified threshold. The median is computed for both velocity components.
 
-    The image masked areas (obstacles, reflections) are marked as masked array:
-       u = np.ma.masked(u, flag = image_mask)
+    The image masked areas (obstacles, reflections) are marked as masked array::
+
+        u = np.ma.masked(u, flag=image_mask)
+
     and it should not be replaced by the local median, but remain masked.
 
 
@@ -286,8 +288,10 @@ def local_norm_median_val(
     the absolute difference with the local median is greater than a user
     specified threshold. The median is computed for both velocity components.
 
-    The image masked areas (obstacles, reflections) are marked as masked array:
-       u = np.ma.masked(u, flag = image_mask)
+    The image masked areas (obstacles, reflections) are marked as masked array::
+
+        u = np.ma.masked(u, flag=image_mask)
+
     and it should not be replaced by the local median, but remain masked.
 
 
