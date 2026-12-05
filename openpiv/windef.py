@@ -352,8 +352,44 @@ def piv(settings: "PIVSettings"):
     task.run(func=worker, n_cpus=n_cpus)
 
 
+def _rect_bivariate_spline(
+    y1, x1, z, gy, gx, kx, ky, backend="auto"
+):
+    """Evaluate a bivariate B-spline on a grid, Rust (kx=ky=3, s=0) or SciPy.
+
+    Matches ``scipy.interpolate.RectBivariateSpline(y1, x1, z, kx, ky, s=0)(gy, gx)``.
+    Rust path is used only for ``kx == ky == 3`` and ``backend in ('auto','rust')``
+    when ``openpiv_rust.rect_bivariate_spline`` is available; otherwise SciPy.
+    """
+    # Rust rect_bivariate_spline matches scipy RectBivariateSpline(kx=ky=3, s=0)
+    # only INSIDE the knot range; scipy extrapolates outside, Rust does not.
+    # Gate on in-knot evaluation; otherwise fall back to scipy (preserves parity).
+    inside = bool(
+        np.size(gy) and np.size(gx)
+        and np.min(gy) >= np.min(y1) and np.max(gy) <= np.max(y1)
+        and np.min(gx) >= np.min(x1) and np.max(gx) <= np.max(x1)
+    )
+    use_rust = (
+        kx == 3
+        and ky == 3
+        and inside
+        and backend in ("auto", "rust")
+        and HAS_RUST
+        and hasattr(openpiv_rust, "rect_bivariate_spline")
+    )
+    if use_rust:
+        return openpiv_rust.rect_bivariate_spline(
+            np.ascontiguousarray(y1, dtype=np.float64),
+            np.ascontiguousarray(x1, dtype=np.float64),
+            np.ascontiguousarray(z, dtype=np.float64),
+            np.ascontiguousarray(gy, dtype=np.float64),
+            np.ascontiguousarray(gx, dtype=np.float64),
+        )
+    return RectBivariateSpline(y1, x1, z, kx=kx, ky=ky, s=0)(gy, gx)
+
+
 def create_deformation_field(
-    frame, x, y, u, v, interpolation_order=3, return_meshgrid=True
+    frame, x, y, u, v, interpolation_order=3, return_meshgrid=True, backend="auto"
 ):
     """
     Deform an image by window deformation where a new grid is defined based
@@ -396,12 +432,13 @@ def create_deformation_field(
     side_y = np.arange(frame.shape[0])
 
     # interpolating displacements onto a new meshgrid
-    ip = RectBivariateSpline(y1, x1, u, kx=interpolation_order, ky=interpolation_order)
-    ut = ip(side_y, side_x)
+    ut = _rect_bivariate_spline(
+        y1, x1, u, side_y, side_x, interpolation_order, interpolation_order, backend
+    )
     # the way how to use the interpolation functions differs from matlab
-
-    ip2 = RectBivariateSpline(y1, x1, v, kx=interpolation_order, ky=interpolation_order)
-    vt = ip2(side_y, side_x)
+    vt = _rect_bivariate_spline(
+        y1, x1, v, side_y, side_x, interpolation_order, interpolation_order, backend
+    )
 
     if return_meshgrid:
         x, y = np.meshgrid(side_x, side_y)
@@ -515,7 +552,7 @@ def deform_windows(
 
     frame = np.asarray(frame, dtype=np.float32)
     side_x, side_y, ut, vt = create_deformation_field(
-        frame, x, y, u, v, interpolation_order=interpolation_order2, return_meshgrid=False
+        frame, x, y, u, v, interpolation_order=interpolation_order2, return_meshgrid=False, backend=backend
     )
     frame_def = _deform_image(
         frame,
@@ -614,6 +651,7 @@ def first_pass(frame_a, frame_b, settings):
         normalized_correlation=settings.normalized_correlation,
         use_vectorized=settings.use_vectorized,
         backend=getattr(settings, "backend", "auto"),
+        precision=getattr(settings, "precision", "f64"),
     )
 
     shapes = np.array(
@@ -753,13 +791,18 @@ def multipass_img_deform(
     y_int = y[:, 0]
     x_int = x[0, :]
 
+    # Resolve backend once for both spline interpolation and image warping.
+    if backend is None:
+        backend = getattr(settings, "backend", "auto")
+
     # interpolating the displacements from the old grid onto the new grid
     # y befor x because of numpy works row major
-    ip = RectBivariateSpline(y_old, x_old, np.ma.filled(u_old, 0.0))
-    u_pre = ip(y_int, x_int)
-
-    ip2 = RectBivariateSpline(y_old, x_old, np.ma.filled(v_old, 0.0))
-    v_pre = ip2(y_int, x_int)
+    u_pre = _rect_bivariate_spline(
+        y_old, x_old, np.ma.filled(u_old, 0.0), y_int, x_int, 3, 3, backend
+    )
+    v_pre = _rect_bivariate_spline(
+        y_old, x_old, np.ma.filled(v_old, 0.0), y_int, x_int, 3, 3, backend
+    )
 
     # if settings.show_plot:
     if settings.show_all_plots:
@@ -794,7 +837,7 @@ def multipass_img_deform(
         frame_a = np.asarray(frame_a, dtype=np.float32)
         frame_b = np.asarray(frame_b, dtype=np.float32)
         side_x, side_y, ut, vt = create_deformation_field(
-            frame_a, x, y, u_pre, v_pre, return_meshgrid=False
+            frame_a, x, y, u_pre, v_pre, return_meshgrid=False, backend=backend
         )
         half_ut = ut * 0.5
         half_vt = vt * 0.5
@@ -862,6 +905,7 @@ def multipass_img_deform(
         normalized_correlation=settings.normalized_correlation,
         use_vectorized=settings.use_vectorized,
         backend=backend,
+        precision=getattr(settings, "precision", "f64"),
     )
 
     # get_field_shape expects tuples for rectangular windows

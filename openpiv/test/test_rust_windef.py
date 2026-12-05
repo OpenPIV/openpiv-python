@@ -246,3 +246,16 @@ def test_multipass_num_iterations_exceeds_config_raises_clear_error():
 
     with pytest.raises(ValueError, match="out of range"):
         windef.simple_multipass(frame_a, frame_b, settings)
+
+
+def test_extended_search_area_piv_precision_f32_parity():
+    """W4-3: precision='f32' (fused Rust circular) matches precision='f64' within tol."""
+    frame_a, frame_b = test_process.create_pair(image_size=128)
+    kw = dict(window_size=32, overlap=16, search_area_size=32, backend="rust")
+    u64, v64, s64 = windef.extended_search_area_piv(
+        frame_a, frame_b, precision="f64", **kw)
+    u32, v32, s32 = windef.extended_search_area_piv(
+        frame_a, frame_b, precision="f32", **kw)
+    assert np.allclose(u64, u32, atol=1e-3, equal_nan=True)
+    assert np.allclose(v64, v32, atol=1e-3, equal_nan=True)
+    assert np.allclose(s64, s32, atol=1e-3, equal_nan=True)

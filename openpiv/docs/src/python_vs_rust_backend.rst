@@ -256,17 +256,23 @@ record attached to results. Determine it explicitly:
   and the image-warping both honor ``backend``; symmetric deformation warps
   **both** frames in Rust.
 * ``openpiv_rust.normalize_intensity`` / `normalize_intensity_core`,
-  `openpiv_rust.extended_search_area_piv_2d`, plus low-level `f32` B-spline
-  (`spline_filter1d_pad16_f32`) used by `deform_image_2d`. (`rect_bivariate_spline`
-  is Rust on `master`, not on this branch.)
+  `openpiv_rust.extended_search_area_piv_2d` (optional `precision='f32'`),
+  `openpiv_rust.rect_bivariate_spline` (kx=ky=3 s=0; in-knot; used by
+  `windef.create_deformation_field`/`multipass`/`deform_windows` with scipy
+  fallback), plus low-level `f32` B-spline (`spline_filter1d_pad16_f32`) used by
+  `deform_image_2d`.
 
 **Always pure NumPy/SciPy (no ``backend``; identical in both modes):**
 
-* `scipy.interpolate.RectBivariateSpline` fitting of the displacement field
-  (`windef.create_deformation_field`, `u_pre`/`v_pre`) — **note:** runs in
-  *both* backends, so it is a shared cost, not a Rust-vs-SciPy difference.
+* Displacement-field spline (`windef.create_deformation_field`, `u_pre`/`v_pre`):
+  `scipy.interpolate.RectBivariateSpline`. **Rust `rect_bivariate_spline`**
+  (`kx=ky=3, s=0`, parity ~1e-15) is used when `backend='auto'|'rust'`,
+  order 3, **and** the evaluation grid is inside the knot range; otherwise SciPy
+  is used (SciPy extrapolates outside knots, Rust does not). SciPy still always
+  runs for `order != 3`.
 * `scipy.ndimage.map_coordinates` for **masks** (`grid_mask`) and for
-  non-1/3 interpolation orders; `scipy.ndimage` image ops.
+  non-1/3 interpolation orders; `scipy.ndimage` image ops. (Displacement spline
+  `RectBivariateSpline` has a Rust path, §6.)
 * **Outlier replacement / NaN inpainting** — `filters.replace_outliers`,
   `lib.replace_nans` (kept in NumPy per project rules).
 * **Validation logic** — `validation.typical_validation`, `global_val`,
@@ -293,8 +299,10 @@ noise. If you need a fixed reference, use ``backend="scipy"``.
   on tie/threshold boundaries. Compare with `np.allclose`, not `==`.
 * **`f32` image deformation** (`deform_image_2d`) is lower precision than
   SciPy-on-`f32` and differs from older SciPy-only warping at ~`1e-4`.
-  Correlation itself stays `f64`. (A separate optional `f32` *correlation* path
-  is W4-3 in `PLAN.md`, **not** implemented on this branch.)
+  Correlation itself is `f64` by default; **W4-3 optional `precision='f32'`**
+  computes circular correlation in `f32` (halved memory bandwidth, wider SIMD)
+  then converts back to `f64` for subpixel + sig2noise, parity ~`1e-3`; not
+  bit-exact. `f32` applies only to the fused Rust circular path.
 * **Backend default changed to `"auto"`.** On environments *with*
   ``openpiv_rust``, results come from Rust by default; older SciPy-only runs
   were `backend`-less SciPy. To reproduce an old result, force
@@ -407,4 +415,4 @@ See also
 * :doc:`installation_instruction`, :doc:`windef`, :doc:`api_reference`.
 * `AGENTS.md` — dual-backend parity rules for contributors.
 * `PLAN.md` — workstreams W1–W5 (W3 Rust window deformation; W4 fused Rust
-  pipeline + FFT-plan caching + optional `f32` correlation).
+  pipeline + FFT-plan caching + optional `f32` correlation `precision='f32'`).

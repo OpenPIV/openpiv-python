@@ -1044,6 +1044,7 @@ def extended_search_area_piv(
     normalized_correlation: bool=False,
     use_vectorized: bool=False,
     backend: str="auto",
+    precision: str="f64",
 ):
     """Standard PIV cross-correlation algorithm, with an option for
     extended area search that increased dynamic range. The search region
@@ -1190,6 +1191,7 @@ def extended_search_area_piv(
             sig2noise_method=sig2noise_method,
             width=int(width),
             normalized_correlation=normalized_correlation,
+            precision=precision,
         )
         return u, v, sig2noise
 

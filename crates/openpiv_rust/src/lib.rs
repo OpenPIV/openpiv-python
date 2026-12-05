@@ -1597,6 +1597,139 @@ fn correlate_and_displace(
     Ok((u_vec, v_vec, s2n_vec))
 }
 
+
+// ----------------------------------------------------------------------------
+// W4 (item 3): optional f32 correlation path.
+// Separate f32 engine; correlation is computed in f32 (halved memory bandwidth,
+// wider SIMD) and converted back to f64 for subpixel peak + sig2noise, so output
+// u/v/s2n remain f64. Parity vs the f64 path is ~1e-4..1e-3, not bit-exact.
+// ----------------------------------------------------------------------------
+
+struct CircularEngine2Df32 {
+    h: usize,
+    w: usize,
+    w_freq: usize,
+    r2c_row: Arc<dyn RealToComplex<f32>>,
+    c2r_row: Arc<dyn ComplexToReal<f32>>,
+    c2c_col_fwd: Arc<dyn Fft<f32>>,
+    c2c_col_inv: Arc<dyn Fft<f32>>,
+}
+
+struct CircularScratch32 {
+    freq_a: Vec<Complex<f32>>,
+    freq_b: Vec<Complex<f32>>,
+    row_scratch_fwd: Vec<Complex<f32>>,
+    col_scratch_fwd: Vec<Complex<f32>>,
+    row_scratch_inv: Vec<Complex<f32>>,
+    col_scratch_inv: Vec<Complex<f32>>,
+    col_buf: Vec<Complex<f32>>,
+    in_row_copy: Vec<f32>,
+    temp_real: Vec<f32>,
+}
+
+impl CircularEngine2Df32 {
+    fn new(h: usize, w: usize) -> Self {
+        let mut real_planner = RealFftPlanner::<f32>::new();
+        let r2c_row = real_planner.plan_fft_forward(w);
+        let c2r_row = real_planner.plan_fft_inverse(w);
+        let mut c2c_planner = FftPlanner::<f32>::new();
+        let c2c_col_fwd = c2c_planner.plan_fft_forward(h);
+        let c2c_col_inv = c2c_planner.plan_fft_inverse(h);
+        Self { h, w, w_freq: w / 2 + 1, r2c_row, c2r_row, c2c_col_fwd, c2c_col_inv }
+    }
+
+    fn create_scratch(&self) -> CircularScratch32 {
+        CircularScratch32 {
+            freq_a: vec![Complex::new(0.0, 0.0); self.h * self.w_freq],
+            freq_b: vec![Complex::new(0.0, 0.0); self.h * self.w_freq],
+            row_scratch_fwd: self.r2c_row.make_scratch_vec(),
+            col_scratch_fwd: vec![Complex::new(0.0, 0.0); self.c2c_col_fwd.get_inplace_scratch_len()],
+            row_scratch_inv: self.c2r_row.make_scratch_vec(),
+            col_scratch_inv: vec![Complex::new(0.0, 0.0); self.c2c_col_inv.get_inplace_scratch_len()],
+            col_buf: vec![Complex::new(0.0, 0.0); self.h],
+            in_row_copy: vec![0.0; self.w],
+            temp_real: vec![0.0; self.h * self.w],
+        }
+    }
+
+    fn correlate_pair(&self, window_a: &[f32], window_b: &[f32], out_slice: &mut [f32], normalized_correlation: bool, scratch: &mut CircularScratch32) {
+        let h = self.h; let w = self.w; let w_freq = self.w_freq;
+        for r in 0..h {
+            scratch.in_row_copy.copy_from_slice(&window_a[r * w..(r + 1) * w]);
+            let out_row = &mut scratch.freq_a[r * w_freq..(r + 1) * w_freq];
+            let _ = self.r2c_row.process_with_scratch(&mut scratch.in_row_copy, out_row, &mut scratch.row_scratch_fwd);
+        }
+        for c in 0..w_freq { for r in 0..h { scratch.col_buf[r] = scratch.freq_a[r * w_freq + c]; }
+            self.c2c_col_fwd.process_with_scratch(&mut scratch.col_buf, &mut scratch.col_scratch_fwd);
+            for r in 0..h { scratch.freq_a[r * w_freq + c] = scratch.col_buf[r]; } }
+        for r in 0..h {
+            scratch.in_row_copy.copy_from_slice(&window_b[r * w..(r + 1) * w]);
+            let out_row = &mut scratch.freq_b[r * w_freq..(r + 1) * w_freq];
+            let _ = self.r2c_row.process_with_scratch(&mut scratch.in_row_copy, out_row, &mut scratch.row_scratch_fwd);
+        }
+        for c in 0..w_freq { for r in 0..h { scratch.col_buf[r] = scratch.freq_b[r * w_freq + c]; }
+            self.c2c_col_fwd.process_with_scratch(&mut scratch.col_buf, &mut scratch.col_scratch_fwd);
+            for r in 0..h { scratch.freq_b[r * w_freq + c] = scratch.col_buf[r]; } }
+        for i in 0..(h * w_freq) { scratch.freq_a[i] = scratch.freq_a[i].conj() * scratch.freq_b[i]; }
+        for c in 0..w_freq { for r in 0..h { scratch.col_buf[r] = scratch.freq_a[r * w_freq + c]; }
+            self.c2c_col_inv.process_with_scratch(&mut scratch.col_buf, &mut scratch.col_scratch_inv);
+            for r in 0..h { scratch.freq_a[r * w_freq + c] = scratch.col_buf[r]; } }
+        for r in 0..h {
+            let in_freq_row = &mut scratch.freq_a[r * w_freq..(r + 1) * w_freq];
+            in_freq_row[0].im = 0.0;
+            if w.is_multiple_of(2) { in_freq_row[w_freq - 1].im = 0.0; }
+            let out_real_row = &mut scratch.temp_real[r * w..(r + 1) * w];
+            let _ = self.c2r_row.process_with_scratch(in_freq_row, out_real_row, &mut scratch.row_scratch_inv);
+        }
+        let fft_norm = 1.0f32 / ((h * w) as f32);
+        let scale = if normalized_correlation { fft_norm * fft_norm } else { fft_norm };
+        let shift_r = h / 2; let shift_c = w / 2;
+        for r in 0..h { let target_r = (r + shift_r) % h;
+            for c in 0..w { let target_c = (c + shift_c) % w; out_slice[target_r * w + target_c] = scratch.temp_real[r * w + c] * scale; } }
+    }
+}
+
+/// f32 correlation -> f64 correlation plane.
+fn fft_correlate_circular_f32_core(
+    aa: &numpy::ndarray::ArrayView3<f64>, bb: &numpy::ndarray::ArrayView3<f64>, normalized_correlation: bool,
+) -> numpy::ndarray::Array3<f64> {
+    let num_wins = aa.shape()[0]; let win_h = aa.shape()[1]; let win_w = aa.shape()[2]; let win_size = win_h * win_w;
+    let engine = CircularEngine2Df32::new(win_h, win_w);
+    let a: Vec<f32> = aa.iter().map(|&v| v as f32).collect();
+    let b: Vec<f32> = bb.iter().map(|&v| v as f32).collect();
+    let mut out = vec![0.0f32; num_wins * win_size];
+    out.par_chunks_exact_mut(win_size).enumerate().for_each_init(|| engine.create_scratch(), |scratch, (i, out_slice)| {
+        let w_a = &a[i * win_size..(i + 1) * win_size]; let w_b = &b[i * win_size..(i + 1) * win_size];
+        engine.correlate_pair(w_a, w_b, out_slice, normalized_correlation, scratch);
+    });
+    let out64: Vec<f64> = out.iter().map(|&v| v as f64).collect();
+    numpy::ndarray::Array3::from_shape_vec([num_wins, win_h, win_w], out64).expect("f32 circular reshape failed")
+}
+
+fn correlate_and_displace_f32(
+    aa: &numpy::ndarray::ArrayView3<f64>, bb: &numpy::ndarray::ArrayView3<f64>,
+    normalized_correlation: bool, extended_search: bool, subpixel: SubpixelMethod, sig2noise_method: Option<&str>, width: usize,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let circular_normalized = normalized_correlation && !extended_search;
+    let corr = fft_correlate_circular_f32_core(aa, bb, circular_normalized);
+    let corr_h = corr.shape()[1]; let corr_w = corr.shape()[2]; let corr_num = corr.shape()[0]; let corr_win = corr_h * corr_w;
+    let corr_view = corr.view();
+    let mut corr_cow = to_c_contiguous(&corr_view);
+    if extended_search && normalized_correlation { let scale = 1.0 / corr_win as f64; for v in corr_cow.to_mut().iter_mut() { *v *= scale; } }
+    let default_peak_i = (corr_h / 2) as f64; let default_peak_j = (corr_w / 2) as f64;
+    let mut u_vec = vec![0.0f64; corr_num]; let mut v_vec = vec![0.0f64; corr_num];
+    u_vec.par_iter_mut().zip(v_vec.par_iter_mut()).enumerate().for_each(|(idx, (u, v))| {
+        let slice = &corr_cow[idx * corr_win..(idx + 1) * corr_win];
+        let (peak_i, peak_j) = subpixel_peak_position_2d(slice, corr_h, corr_w, subpixel);
+        *u = peak_j - default_peak_j; *v = peak_i - default_peak_i;
+    });
+    let mut s2n_vec = vec![0.0f64; corr_num];
+    if let Some(method) = sig2noise_method {
+        s2n_vec.par_iter_mut().enumerate().for_each(|(idx, val)| { let slice = &corr_cow[idx * corr_win..(idx + 1) * corr_win]; *val = sig2noise_single(slice, corr_h, corr_w, method, width); });
+    } else { for v in s2n_vec.iter_mut() { *v = f64::NAN; } }
+    (u_vec, v_vec, s2n_vec)
+}
+
 /// Fused extended_search_area_piv: single FFI call doing sliding windows,
 /// masking, FFT correlation, subpixel displacement, and sig2noise.
 ///
@@ -1613,6 +1746,7 @@ fn correlate_and_displace(
     sig2noise_method = None,
     width = 2,
     normalized_correlation = false,
+    precision = "f64",
 ))]
 fn extended_search_area_piv_2d<'py>(
     py: Python<'py>,
@@ -1627,6 +1761,7 @@ fn extended_search_area_piv_2d<'py>(
     sig2noise_method: Option<&str>,
     width: usize,
     normalized_correlation: bool,
+    precision: &str,
 ) -> PyResult<(PyF64Array2<'py>, PyF64Array2<'py>, PyF64Array2<'py>)> {
     let fa = frame_a.as_array();
     let fb = frame_b.as_array();
@@ -1682,11 +1817,22 @@ fn extended_search_area_piv_2d<'py>(
             bb = normalize_intensity_core(&bb.view());
         }
 
-        correlate_and_displace(
-            &aa.view(), &bb.view(),
-            is_linear, normalized_correlation, extended_search,
-            subpixel, sig2noise_method, width,
-        )
+        // W4 item 3: optional f32 correlation (circular); outputs still f64.
+        let use_f32 = (precision == "f32" || precision == "float32") && !is_linear;
+        if use_f32 {
+            let (u, v, s2n) = correlate_and_displace_f32(
+                &aa.view(), &bb.view(),
+                normalized_correlation, extended_search,
+                subpixel, sig2noise_method, width,
+            );
+            Ok((u, v, s2n))
+        } else {
+            correlate_and_displace(
+                &aa.view(), &bb.view(),
+                is_linear, normalized_correlation, extended_search,
+                subpixel, sig2noise_method, width,
+            )
+        }
     })?;
 
     let inv_dt = 1.0 / dt;
