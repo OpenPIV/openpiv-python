@@ -61,3 +61,20 @@ v0.26.4 - Rust acceleration aligned with the Python release: fixed `backend="aut
     canonical AGENTS.md, CI lint/Rust/security gates; deterministic test data.
 
 >>>>>>> origin/master
+
+v0.27.1 - merged-master release: W4-3 f32 correlation + rect_bivariate_spline in multipass + security
+
+    * Follow-up to v0.27.0. v0.27.0 tag points at an earlier perf/rust-fused-piv commit;
+      v0.27.1 supersedes it on `master`. (v0.27.0 tag NOT re-pointed.)
+    * Merged perf/rust-fused-piv into master; origin/master + rect_bivariate_spline; version sync.
+    * W4-3 optional `precision='f32'` f32 correlation path (fused circular Rust; f32->f64 outputs;
+      parity ~1e-3; not bit-exact; `use_vectorized=False`); `PIVSettings.precision`.
+    * `rect_bivariate_spline` (kx=ky=3 s=0; ~1e-15 vs scipy RectBivariateSpline) in
+      windef.create_deformation_field + multipass u_pre/v_pre + deform_windows; in-knot + order-3
+      gate + scipy `RectBivariateSpline` fallback (scipy extrapolates outside knots); backend-threaded.
+    * fix(multiprocessing): RAYON_NUM_THREADS in workers via Pool(initializer=...) for
+      forkserver/spawn (Python 3.14); parent restore. fix: correlate_windows invalid -> ValueError;
+      no noisy prints; invalid-peak de-dup + mask_width; silence recovered warnings.
+    * security: soupsieve >=4.0.0 (GHSA-mmhr-3c5m-f64f et al) -> 4.1.4 in uv.lock; audit_deps 0;
+      Dependabot 0. sphinx + pypandoc-binary + nbsphinx + theme in [dependency-groups] dev.
+    * version sync 0.27.1 (pyproject, Cargo.toml, uv.lock, Cargo.lock). CI green.
