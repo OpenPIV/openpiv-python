@@ -771,6 +771,7 @@ class Multiprocesser:
                 except ValueError:
                     pass
             os.environ["RAYON_NUM_THREADS"] = str(cap)
+            print(f"DEBUG rayon cap={cap!r} prev={prev_rayon!r} cpu={os.cpu_count()!r} n_cpus={n_cpus!r} env={os.environ.get('RAYON_NUM_THREADS')!r}")
             try:
                 with multiprocessing.Pool(processes=n_cpus) as pool:
                     pool.map(func, image_pairs)
