@@ -51,6 +51,12 @@ dev = [
   "pytest>=7.4.3",
   "maturin>=1.5.0",
   "ruff>=0.9.0",
+  # docs (Sphinx build; also in openpiv/docs/requirements.txt)
+  "sphinx>=7.0",
+  "sphinx-rtd-theme>=2.0",
+  "recommonmark>=0.7",
+  "nbsphinx>=0.9",
+  "pypandoc-binary>=1.13",
 ]
 
 [tool.ruff]
