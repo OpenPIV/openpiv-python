@@ -644,6 +644,16 @@ def display(message):
     sys.stdout.flush()
 
 
+def _set_rayon_threads_in_worker(rayon_threads: str) -> None:
+    """Set RAYON_NUM_THREADS inside each multiprocessing worker.
+
+    Parent-process `os.environ` edits are NOT reliably propagated to workers
+    under `forkserver`/`spawn` (Python 3.14 defaults to `forkserver` on Linux);
+    setting it via Pool(initializer=...) works across fork/forkserver/spawn.
+    """
+    os.environ["RAYON_NUM_THREADS"] = rayon_threads
+
+
 class Multiprocesser:
     def __init__(self,
                  data_dir: pathlib.Path,
@@ -771,9 +781,12 @@ class Multiprocesser:
                 except ValueError:
                     pass
             os.environ["RAYON_NUM_THREADS"] = str(cap)
-            print(f"DEBUG rayon cap={cap!r} prev={prev_rayon!r} cpu={os.cpu_count()!r} n_cpus={n_cpus!r} env={os.environ.get('RAYON_NUM_THREADS')!r}")
             try:
-                with multiprocessing.Pool(processes=n_cpus) as pool:
+                with multiprocessing.Pool(
+                    processes=n_cpus,
+                    initializer=_set_rayon_threads_in_worker,
+                    initargs=(str(cap),),
+                ) as pool:
                     pool.map(func, image_pairs)
             finally:
                 if prev_rayon is None:
