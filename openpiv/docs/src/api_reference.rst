@@ -20,11 +20,6 @@ The ``openpiv.pyprocess`` module
 .. automodule:: openpiv.pyprocess
     :members:
 
-The ``openpiv.process`` module
---------------------------------
-.. automodule:: openpiv.process
-    :members:
-
 The ``openpiv.lib`` module
 --------------------------------
 .. automodule:: openpiv.lib

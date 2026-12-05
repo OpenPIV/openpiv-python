@@ -4,6 +4,7 @@ openpiv.tools.Multiprocesser
 .. currentmodule:: openpiv.tools
 
 .. autoclass:: Multiprocesser
+   :no-index:
 
    
    .. automethod:: __init__

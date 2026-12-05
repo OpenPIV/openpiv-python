@@ -18,11 +18,10 @@ def set_axes_equal(ax):
     cubes as cubes, etc..  This is one possible solution to Matplotlib's
     ax.set_aspect('equal') and ax.axis('equal') not working for 3D.
 
-      Parameters
+    Parameters
     ----------
-     ax: matplotlib.axes object
-       
-     
+    ax : matplotlib.axes.Axes
+        The 3D axes object.
     """
 
     x_limits = ax.get_xlim3d()

@@ -4,7 +4,7 @@ Frequently Asked Questions about PIV parameters
 1. Can you please elaborate on the ``sclt`` parameter which is passed to the openpiv function.
 E.g. if the time between the two consecutive image is 0.5 seconds and 1 pixel in the image corresponds to 50 cms, what would be the value of sclt.
 
-``sclt`` is a shortcut for _scaling factor from displacement to velocity units_. It's also called the _scale_, or _scaling_.
+``sclt`` is a shortcut for *scaling factor from displacement to velocity units*. It's also called the *scale*, or *scaling*.
 
 PIV provides the local displacement in pixel units. In order to know the displacement in the real physical units you multiply it by the scaling of **cm/pixel**, i.e. by 50 cm/pixel. To know the speed, the displacement is divided by the time separation, i.e. by 0.5 seconds, then we get: 
 `scaling = sclt = 50 cm/pixels / 0.5 = 100 [cm/seconds/pixels]`
@@ -59,6 +59,6 @@ The outlier filter value is the threshold of the global outlier filter and is sa
 
 
 
-9. What is the fifth column in the Output data *.txt,*flt.txt or *noflt.txt?
+9. What is the fifth column in the Output data ``*.txt``, ``*flt.txt`` or ``*noflt.txt``?
 
 The fifth column is the value of the Signal-To-Noise (s2n) ration. Note that the value is different (numerically) if the user choses Peak-to-Second-Peak ratio as the s2n parameter or Peak-to-Mean ratio as s2n parameter. The value of Peak-to-Second-Peak or Peak-to-Mean ratio is stored for the further processing. 

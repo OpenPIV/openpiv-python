@@ -1,5 +1,5 @@
 Dual-Backend Architecture & Performance Acceleration (Rust & SciPy)
-==================================================================
+===================================================================
 
 This document details the dual-backend architecture of OpenPIV, comparing the high-performance
 parallel compiled backend (``openpiv_rust``) with the pure Python/SciPy reference implementation.
@@ -97,7 +97,7 @@ The Rust engine implements ``batch_correlation_to_displacement``: a fused Rayon 
 first and second peaks and subpixel offsets in native machine code, achieving **0.54 ms** versus 9.10 ms (**16.8x speedup**).
 
 4. Signal-to-Noise Ratio (Peak-to-Peak & Peak-to-Mean)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Signal-to-noise ratio estimation (``sig2noise_ratio``) validates correlation quality.
 In pure Python, finding the secondary peak required allocating ``numpy.ma.MaskedArray`` masks to obscure

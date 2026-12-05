@@ -43,6 +43,7 @@ class PIVSettings:
 
     # "Processing Parameters"
     backend: str = "auto"  # Backend for PIV processing: 'auto', 'scipy', or 'rust'
+    precision: str = "f64"  # fused Rust correlation precision: 'f64' or 'f32' (f32 circular only)
     correlation_method: str = "circular"  # ['circular', 'linear']
     normalized_correlation: bool = False
 

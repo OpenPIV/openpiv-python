@@ -5,16 +5,19 @@ displacement fields u and v) containing measurement noise, missing values / gaps
 (NaNs, infinities), and masked regions.
 
 Features:
-- Bivariate / univariate spline smoothing powered by `scipy.interpolate`
-  (`SmoothBivariateSpline`, `UnivariateSpline`, `griddata`).
+
+- Bivariate / univariate spline smoothing powered by ``scipy.interpolate``
+  (``SmoothBivariateSpline``, ``UnivariateSpline``, ``griddata``).
 - Fast automated penalized discrete cosine transform (DCT) spline smoothing
   with generalized cross-validation (GCV) parameter estimation.
 - Iteratively re-weighted least squares (IRLS) robust smoothing for automatic
   outlier rejection (bisquare, Cauchy, and Talworth weightings).
-- Full support for `numpy.ma.MaskedArray`, preserving masks.
+- Full support for ``numpy.ma.MaskedArray``, preserving masks.
 """
 
 from typing import Any
+
+import warnings
 
 import numpy as np
 from numpy import ma
@@ -425,10 +428,14 @@ def scipy_smooth2d(
         z_smooth = None
         if HAS_SCIPY_INTERPOLATE and kx >= 1 and ky >= 1 and nof > (kx + 1) * (ky + 1):
             try:
-                spline = SmoothBivariateSpline(
-                    r_val, c_val, z_val, w=w_val, s=s_val, kx=kx, ky=ky
-                )
-                _zs = spline(np.arange(H), np.arange(W_cols))
+                # scipy emits UserWarnings on degenerate knots; we validate the
+                # output and fall back to normalized convolution, so silence them.
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    spline = SmoothBivariateSpline(
+                        r_val, c_val, z_val, w=w_val, s=s_val, kx=kx, ky=ky
+                    )
+                    _zs = spline(np.arange(H), np.arange(W_cols))
                 if not np.all(np.isfinite(_zs)):
                     z_smooth = None
                 else:

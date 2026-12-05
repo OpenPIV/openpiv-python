@@ -4,3 +4,4 @@ recommonmark
 ipykernel
 nbsphinx
 sphinx_rtd_theme
+pypandoc-binary

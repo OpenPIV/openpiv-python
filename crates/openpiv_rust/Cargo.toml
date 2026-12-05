@@ -1,6 +1,6 @@
 [package]
 name = "openpiv_rust"
-version = "0.26.4"
+version = "0.27.0"
 edition = "2021"
 
 [lib]

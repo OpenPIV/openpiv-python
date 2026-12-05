@@ -352,8 +352,44 @@ def piv(settings: "PIVSettings"):
     task.run(func=worker, n_cpus=n_cpus)
 
 
+def _rect_bivariate_spline(
+    y1, x1, z, gy, gx, kx, ky, backend="auto"
+):
+    """Evaluate a bivariate B-spline on a grid, Rust (kx=ky=3, s=0) or SciPy.
+
+    Matches ``scipy.interpolate.RectBivariateSpline(y1, x1, z, kx, ky, s=0)(gy, gx)``.
+    Rust path is used only for ``kx == ky == 3`` and ``backend in ('auto','rust')``
+    when ``openpiv_rust.rect_bivariate_spline`` is available; otherwise SciPy.
+    """
+    # Rust rect_bivariate_spline matches scipy RectBivariateSpline(kx=ky=3, s=0)
+    # only INSIDE the knot range; scipy extrapolates outside, Rust does not.
+    # Gate on in-knot evaluation; otherwise fall back to scipy (preserves parity).
+    inside = bool(
+        np.size(gy) and np.size(gx)
+        and np.min(gy) >= np.min(y1) and np.max(gy) <= np.max(y1)
+        and np.min(gx) >= np.min(x1) and np.max(gx) <= np.max(x1)
+    )
+    use_rust = (
+        kx == 3
+        and ky == 3
+        and inside
+        and backend in ("auto", "rust")
+        and HAS_RUST
+        and hasattr(openpiv_rust, "rect_bivariate_spline")
+    )
+    if use_rust:
+        return openpiv_rust.rect_bivariate_spline(
+            np.ascontiguousarray(y1, dtype=np.float64),
+            np.ascontiguousarray(x1, dtype=np.float64),
+            np.ascontiguousarray(z, dtype=np.float64),
+            np.ascontiguousarray(gy, dtype=np.float64),
+            np.ascontiguousarray(gx, dtype=np.float64),
+        )
+    return RectBivariateSpline(y1, x1, z, kx=kx, ky=ky, s=0)(gy, gx)
+
+
 def create_deformation_field(
-    frame, x, y, u, v, interpolation_order=3, return_meshgrid=True
+    frame, x, y, u, v, interpolation_order=3, return_meshgrid=True, backend="auto"
 ):
     """
     Deform an image by window deformation where a new grid is defined based
@@ -396,12 +432,13 @@ def create_deformation_field(
     side_y = np.arange(frame.shape[0])
 
     # interpolating displacements onto a new meshgrid
-    ip = RectBivariateSpline(y1, x1, u, kx=interpolation_order, ky=interpolation_order)
-    ut = ip(side_y, side_x)
+    ut = _rect_bivariate_spline(
+        y1, x1, u, side_y, side_x, interpolation_order, interpolation_order, backend
+    )
     # the way how to use the interpolation functions differs from matlab
-
-    ip2 = RectBivariateSpline(y1, x1, v, kx=interpolation_order, ky=interpolation_order)
-    vt = ip2(side_y, side_x)
+    vt = _rect_bivariate_spline(
+        y1, x1, v, side_y, side_x, interpolation_order, interpolation_order, backend
+    )
 
     if return_meshgrid:
         x, y = np.meshgrid(side_x, side_y)
@@ -513,9 +550,9 @@ def deform_windows(
             "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
         )
 
-    frame = frame.astype(np.float32)
+    frame = np.asarray(frame, dtype=np.float32)
     side_x, side_y, ut, vt = create_deformation_field(
-        frame, x, y, u, v, interpolation_order=interpolation_order2, return_meshgrid=False
+        frame, x, y, u, v, interpolation_order=interpolation_order2, return_meshgrid=False, backend=backend
     )
     frame_def = _deform_image(
         frame,
@@ -614,6 +651,7 @@ def first_pass(frame_a, frame_b, settings):
         normalized_correlation=settings.normalized_correlation,
         use_vectorized=settings.use_vectorized,
         backend=getattr(settings, "backend", "auto"),
+        precision=getattr(settings, "precision", "f64"),
     )
 
     shapes = np.array(
@@ -722,6 +760,19 @@ def multipass_img_deform(
     # are the coordinates of the old grid. x_int and y_int are the coordinates
     # of the new grid
 
+    # Fail with a clear message instead of a raw IndexError when the number
+    # of requested iterations exceeds the per-pass configuration.
+    if current_iteration >= len(settings.windowsizes) or current_iteration >= len(
+        settings.overlap
+    ):
+        raise ValueError(
+            f"Pass index {current_iteration} out of range: "
+            f"num_iterations={getattr(settings, 'num_iterations', None)}, "
+            f"windowsizes has {len(settings.windowsizes)} entries, "
+            f"overlap has {len(settings.overlap)} entries. "
+            "Provide one window size and overlap per pass."
+        )
+
     window_size = settings.windowsizes[current_iteration]  # integer only
     overlap = settings.overlap[
         current_iteration
@@ -740,13 +791,18 @@ def multipass_img_deform(
     y_int = y[:, 0]
     x_int = x[0, :]
 
+    # Resolve backend once for both spline interpolation and image warping.
+    if backend is None:
+        backend = getattr(settings, "backend", "auto")
+
     # interpolating the displacements from the old grid onto the new grid
     # y befor x because of numpy works row major
-    ip = RectBivariateSpline(y_old, x_old, np.ma.filled(u_old, 0.0))
-    u_pre = ip(y_int, x_int)
-
-    ip2 = RectBivariateSpline(y_old, x_old, np.ma.filled(v_old, 0.0))
-    v_pre = ip2(y_int, x_int)
+    u_pre = _rect_bivariate_spline(
+        y_old, x_old, np.ma.filled(u_old, 0.0), y_int, x_int, 3, 3, backend
+    )
+    v_pre = _rect_bivariate_spline(
+        y_old, x_old, np.ma.filled(v_old, 0.0), y_int, x_int, 3, 3, backend
+    )
 
     # if settings.show_plot:
     if settings.show_all_plots:
@@ -778,10 +834,10 @@ def multipass_img_deform(
     if settings.deformation_method == "symmetric":
         # this one is doing the image deformation (see above)
         # Keep both backends on the same f32 image values for exact parity.
-        frame_a = frame_a.astype(np.float32)
-        frame_b = frame_b.astype(np.float32)
+        frame_a = np.asarray(frame_a, dtype=np.float32)
+        frame_b = np.asarray(frame_b, dtype=np.float32)
         side_x, side_y, ut, vt = create_deformation_field(
-            frame_a, x, y, u_pre, v_pre, return_meshgrid=False
+            frame_a, x, y, u_pre, v_pre, return_meshgrid=False, backend=backend
         )
         half_ut = ut * 0.5
         half_vt = vt * 0.5
@@ -831,8 +887,11 @@ def multipass_img_deform(
     # so we use here default circular not normalized correlation:
     # if we did not want to validate every step, remove the method
     # and save some time on cross-correlations
+    # NOTE: use a local; never mutate the caller's settings object.
     if settings.sig2noise_validate is False:
-        settings.sig2noise_method = None
+        sig2noise_method = None
+    else:
+        sig2noise_method = settings.sig2noise_method
 
     u, v, s2n = extended_search_area_piv(
         frame_a,
@@ -841,11 +900,12 @@ def multipass_img_deform(
         overlap=overlap,
         width=settings.sig2noise_mask,
         subpixel_method=settings.subpixel_method,
-        sig2noise_method=settings.sig2noise_method,
+        sig2noise_method=sig2noise_method,
         correlation_method=settings.correlation_method,
         normalized_correlation=settings.normalized_correlation,
         use_vectorized=settings.use_vectorized,
         backend=backend,
+        precision=getattr(settings, "precision", "f64"),
     )
 
     # get_field_shape expects tuples for rectangular windows
@@ -861,7 +921,6 @@ def multipass_img_deform(
     if settings.static_mask is not None:
         # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
         grid_mask = scn.map_coordinates(settings.static_mask, [y, x]).astype(bool)
-        print(x.shape, y.shape, grid_mask.shape)
     else:
         grid_mask = np.zeros_like(u, dtype=bool)
 
@@ -871,8 +930,13 @@ def multipass_img_deform(
     # validate in the multi-pass by default
     flags = validation.typical_validation(u, v, s2n, settings)
 
-    if np.all(flags):
-        raise ValueError("Something happened in the validation")
+    n_invalid = int(np.count_nonzero(np.asarray(flags, dtype=bool)))
+    if n_invalid == flags.size:
+        raise ValueError(
+            "Multi-pass validation invalidated every vector "
+            f"({n_invalid}/{flags.size}); check correlation, sig2noise, "
+            "and validation thresholds."
+        )
 
     # if settings.show_all_plots:
     #     plt.figure()

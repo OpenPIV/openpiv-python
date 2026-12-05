@@ -402,7 +402,7 @@ def test_simple_piv_with_invalid_inputs():
     frame_a = np.random.rand(32, 32)
     frame_b = np.random.rand(64, 64)
     
-    with pytest.raises((ValueError, IndexError, AssertionError), match=""):
+    with pytest.raises((ValueError, IndexError, AssertionError), match=None):
         piv.simple_piv(frame_a, frame_b, plot=False)
 
 

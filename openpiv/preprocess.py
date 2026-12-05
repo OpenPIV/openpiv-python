@@ -150,16 +150,24 @@ def mask_coordinates(image_mask, tolerance=1.5, min_length=10, plot=False):
 
 
 def prepare_mask_from_polygon(x, y, mask_coords):
-    """ Converts mask coordinates of the image mask
+    """Converts mask coordinates of the image mask.
 
-    to the grid of 1/0 on the x,y grid
-    Inputs:
-        x,y : grid of x,y points
-        mask_coords : array of coordinates in pixels of the image_mask
+    Converts mask coordinates of the image mask to the grid of 1/0 on the
+    x,y grid.
 
-    Outputs:
+    Parameters
+    ----------
+    x : 2d np.ndarray
+        grid of x points
+    y : 2d np.ndarray
+        grid of y points
+    mask_coords : 2d np.ndarray
+        array of coordinates in pixels of the image_mask
+
+    Returns
+    -------
+    2d np.ndarray
         grid of points of the mask, of the shape of x
-
     """
     xymask = points_in_poly(np.c_[y.flatten(), x.flatten()], mask_coords)
     return xymask.reshape(x.shape)

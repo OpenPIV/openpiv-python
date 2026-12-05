@@ -383,8 +383,8 @@ def test_correlate_windows():
     peak_idx_direct, _ = find_first_peak(corr_direct)
 
     # Test with invalid correlation method
-    # The function doesn't raise ValueError but UnboundLocalError
-    with pytest.raises(UnboundLocalError):
+    # Invalid methods now raise ValueError (was UnboundLocalError on unbound `corr`)
+    with pytest.raises(ValueError):
         correlate_windows(window_a, window_b, correlation_method="invalid")
 
 def test_find_second_peak():

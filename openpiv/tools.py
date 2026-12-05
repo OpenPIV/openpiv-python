@@ -122,14 +122,23 @@ def display_vector_field_from_arrays(
     show_invalid: Optional[bool] = True,
     **kw
 ):
-    """ Displays quiver plot of the data in five arrays: x,y,u,v and flags
+    """Displays quiver plot of the data in five arrays: x, y, u, v and flags.
 
 
     Parameters
     ----------
-    filename :  string
-        the absolute path of the text file
-
+    x : 2d np.ndarray
+        x coordinates of the vector field
+    y : 2d np.ndarray
+        y coordinates of the vector field
+    u : 2d np.ndarray
+        u velocity component
+    v : 2d np.ndarray
+        v velocity component
+    flags : 2d np.ndarray
+        invalid-vector flags (0 = valid, 1 = invalid)
+    mask : 2d np.ndarray
+        image mask
     on_img : Bool, optional
         if True, display the vector field on top of the image provided by
         image_name
@@ -145,30 +154,28 @@ def display_vector_field_from_arrays(
         when on_img is True, provide the scaling factor to scale the background
         image to the vector field
 
-    show_invalid: bool, show or not the invalid vectors, default is True
+    show_invalid : bool, optional
+        show or not the invalid vectors, default is True
 
 
-    Key arguments   : (additional parameters, optional)
-        *scale*: [None | float]
-        *width*: [None | float]
-
-
-    See also:
-    ---------
+    See Also
+    --------
     matplotlib.pyplot.quiver
 
 
     Examples
     --------
-    --- only vector field
-    >>> openpiv.tools.display_vector_field('./exp1_0000.txt',scale=100,
-                                           width=0.0025)
+    Vector field::
 
-    --- vector field on top of image
-    >>> openpiv.tools.display_vector_field(Path('./exp1_0000.txt'), on_img=True,
-                                          image_name=Path('exp1_001_a.bmp'),
-                                          window_size=32, scaling_factor=70,
-                                          scale=100, width=0.0025)
+        >>> openpiv.tools.display_vector_field_from_arrays(
+        ...     x, y, u, v, flags, mask, scale=100, width=0.0025)
+
+    Vector field on top of image::
+
+        >>> openpiv.tools.display_vector_field_from_arrays(
+        ...     x, y, u, v, flags, mask, on_img=True,
+        ...     image_name=Path('exp1_001_a.bmp'), window_size=32,
+        ...     scaling_factor=70, scale=100, width=0.0025)
 
     """
 
@@ -275,30 +282,28 @@ def display_vector_field(
         when on_img is True, provide the scaling factor to scale the background
         image to the vector field
 
-    show_invalid: bool, show or not the invalid vectors, default is True
+    show_invalid : bool, optional
+        show or not the invalid vectors, default is True
 
 
-    Key arguments   : (additional parameters, optional)
-        *scale*: [None | float]
-        *width*: [None | float]
-
-
-    See also:
-    ---------
+    See Also
+    --------
     matplotlib.pyplot.quiver
 
 
     Examples
     --------
-    --- only vector field
-    >>> openpiv.tools.display_vector_field('./exp1_0000.txt',scale=100,
-                                           width=0.0025)
+    Only vector field::
 
-    --- vector field on top of image
-    >>> openpiv.tools.display_vector_field(Path('./exp1_0000.txt'), on_img=True,
-                                          image_name=Path('exp1_001_a.bmp'),
-                                          window_size=32, scaling_factor=70,
-                                          scale=100, width=0.0025)
+        >>> openpiv.tools.display_vector_field('./exp1_0000.txt', scale=100,
+        ...                                    width=0.0025)
+
+    Vector field on top of image::
+
+        >>> openpiv.tools.display_vector_field(Path('./exp1_0000.txt'), on_img=True,
+        ...                                   image_name=Path('exp1_001_a.bmp'),
+        ...                                   window_size=32, scaling_factor=70,
+        ...                                   scale=100, width=0.0025)
 
     """
 
@@ -639,6 +644,16 @@ def display(message):
     sys.stdout.flush()
 
 
+def _set_rayon_threads_in_worker(rayon_threads: str) -> None:
+    """Set RAYON_NUM_THREADS inside each multiprocessing worker.
+
+    Parent-process `os.environ` edits are NOT reliably propagated to workers
+    under `forkserver`/`spawn` (Python 3.14 defaults to `forkserver` on Linux);
+    setting it via Pool(initializer=...) works across fork/forkserver/spawn.
+    """
+    os.environ["RAYON_NUM_THREADS"] = rayon_threads
+
+
 class Multiprocesser:
     def __init__(self,
                  data_dir: pathlib.Path,
@@ -767,7 +782,11 @@ class Multiprocesser:
                     pass
             os.environ["RAYON_NUM_THREADS"] = str(cap)
             try:
-                with multiprocessing.Pool(processes=n_cpus) as pool:
+                with multiprocessing.Pool(
+                    processes=n_cpus,
+                    initializer=_set_rayon_threads_in_worker,
+                    initargs=(str(cap),),
+                ) as pool:
                     pool.map(func, image_pairs)
             finally:
                 if prev_rayon is None:
