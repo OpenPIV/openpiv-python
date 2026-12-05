@@ -212,3 +212,37 @@ def test_deform_windows_missing_rust_raises_and_auto_falls_back(monkeypatch):
         frame, x, y, u, v, interpolation_order=3, backend="scipy"
     )
     assert np.allclose(out_auto, out_scipy)
+
+
+def test_multipass_does_not_mutate_settings_sig2noise_method():
+    """multipass_img_deform must not mutate caller's settings.sig2noise_method."""
+    frame_a, frame_b = test_process.create_pair(image_size=128)
+
+    settings = PIVSettings()
+    settings.windowsizes = (32, 16)
+    settings.overlap = (16, 8)
+    settings.num_iterations = 2
+    settings.backend = "rust"
+    settings.sig2noise_validate = False
+    settings.show_all_plots = False
+    settings.show_plot = False
+
+    before = settings.sig2noise_method
+    windef.simple_multipass(frame_a, frame_b, settings)
+    assert settings.sig2noise_method == before
+
+
+def test_multipass_num_iterations_exceeds_config_raises_clear_error():
+    """num_iterations beyond len(windowsizes)/len(overlap) -> clear ValueError."""
+    frame_a, frame_b = test_process.create_pair(image_size=128)
+
+    settings = PIVSettings()
+    settings.windowsizes = (32, 16)
+    settings.overlap = (16, 8)
+    settings.num_iterations = 3  # one more pass than configured
+    settings.sig2noise_validate = False
+    settings.show_all_plots = False
+    settings.show_plot = False
+
+    with pytest.raises(ValueError, match="out of range"):
+        windef.simple_multipass(frame_a, frame_b, settings)

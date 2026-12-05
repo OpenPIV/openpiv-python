@@ -513,7 +513,7 @@ def deform_windows(
             "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
         )
 
-    frame = frame.astype(np.float32)
+    frame = np.asarray(frame, dtype=np.float32)
     side_x, side_y, ut, vt = create_deformation_field(
         frame, x, y, u, v, interpolation_order=interpolation_order2, return_meshgrid=False
     )
@@ -722,6 +722,19 @@ def multipass_img_deform(
     # are the coordinates of the old grid. x_int and y_int are the coordinates
     # of the new grid
 
+    # Fail with a clear message instead of a raw IndexError when the number
+    # of requested iterations exceeds the per-pass configuration.
+    if current_iteration >= len(settings.windowsizes) or current_iteration >= len(
+        settings.overlap
+    ):
+        raise ValueError(
+            f"Pass index {current_iteration} out of range: "
+            f"num_iterations={getattr(settings, 'num_iterations', None)}, "
+            f"windowsizes has {len(settings.windowsizes)} entries, "
+            f"overlap has {len(settings.overlap)} entries. "
+            "Provide one window size and overlap per pass."
+        )
+
     window_size = settings.windowsizes[current_iteration]  # integer only
     overlap = settings.overlap[
         current_iteration
@@ -778,8 +791,8 @@ def multipass_img_deform(
     if settings.deformation_method == "symmetric":
         # this one is doing the image deformation (see above)
         # Keep both backends on the same f32 image values for exact parity.
-        frame_a = frame_a.astype(np.float32)
-        frame_b = frame_b.astype(np.float32)
+        frame_a = np.asarray(frame_a, dtype=np.float32)
+        frame_b = np.asarray(frame_b, dtype=np.float32)
         side_x, side_y, ut, vt = create_deformation_field(
             frame_a, x, y, u_pre, v_pre, return_meshgrid=False
         )
@@ -831,8 +844,11 @@ def multipass_img_deform(
     # so we use here default circular not normalized correlation:
     # if we did not want to validate every step, remove the method
     # and save some time on cross-correlations
+    # NOTE: use a local; never mutate the caller's settings object.
     if settings.sig2noise_validate is False:
-        settings.sig2noise_method = None
+        sig2noise_method = None
+    else:
+        sig2noise_method = settings.sig2noise_method
 
     u, v, s2n = extended_search_area_piv(
         frame_a,
@@ -841,7 +857,7 @@ def multipass_img_deform(
         overlap=overlap,
         width=settings.sig2noise_mask,
         subpixel_method=settings.subpixel_method,
-        sig2noise_method=settings.sig2noise_method,
+        sig2noise_method=sig2noise_method,
         correlation_method=settings.correlation_method,
         normalized_correlation=settings.normalized_correlation,
         use_vectorized=settings.use_vectorized,
@@ -861,7 +877,6 @@ def multipass_img_deform(
     if settings.static_mask is not None:
         # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
         grid_mask = scn.map_coordinates(settings.static_mask, [y, x]).astype(bool)
-        print(x.shape, y.shape, grid_mask.shape)
     else:
         grid_mask = np.zeros_like(u, dtype=bool)
 
@@ -871,8 +886,13 @@ def multipass_img_deform(
     # validate in the multi-pass by default
     flags = validation.typical_validation(u, v, s2n, settings)
 
-    if np.all(flags):
-        raise ValueError("Something happened in the validation")
+    n_invalid = int(np.count_nonzero(np.asarray(flags, dtype=bool)))
+    if n_invalid == flags.size:
+        raise ValueError(
+            "Multi-pass validation invalidated every vector "
+            f"({n_invalid}/{flags.size}); check correlation, sig2noise, "
+            "and validation thresholds."
+        )
 
     # if settings.show_all_plots:
     #     plt.figure()
