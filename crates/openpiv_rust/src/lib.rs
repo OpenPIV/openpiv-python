@@ -1699,6 +1699,156 @@ fn extended_search_area_piv_2d<'py>(
     Ok((u_arr, v_arr, s2n_arr))
 }
 
+
+
+/// PyO3 wrapper for `rect_bivariate_spline_3`.
+#[pyfunction]
+#[pyo3(signature = (y1, x1, z, gy, gx))]
+fn rect_bivariate_spline<'py>(
+    py: Python<'py>,
+    y1: numpy::PyReadonlyArray1<f64>,
+    x1: numpy::PyReadonlyArray1<f64>,
+    z: PyReadonlyArray2<f64>,
+    gy: numpy::PyReadonlyArray1<f64>,
+    gx: numpy::PyReadonlyArray1<f64>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let zview = z.as_array();
+    let out = rect_bivariate_spline_3(
+        y1.as_slice()?, x1.as_slice()?, &zview, gy.as_slice()?, gx.as_slice()?,
+    );
+    Ok(out.to_pyarray(py))
+}
+
+// ---- Phase 2: rect_bivariate_spline (s=0, kx=ky=3 == scipy CubicSpline tensor / RectBivariateSpline) ----
+
+fn thomas_solve(lo: &[f64], di: &[f64], up: &[f64], rhs: &[f64]) -> Vec<f64> {
+    let n = di.len();
+    let mut cp = vec![0.0f64; n];
+    let mut dp = vec![0.0f64; n];
+    let mut out = vec![0.0f64; n];
+    if n == 0 { return out; }
+    cp[0] = if n > 1 { up[0] / di[0] } else { 0.0 };
+    dp[0] = rhs[0] / di[0];
+    for i in 1..n {
+        let denom = di[i] - lo[i - 1] * cp[i - 1];
+        cp[i] = if i + 1 < n { up[i] / denom } else { 0.0 };
+        dp[i] = (rhs[i] - lo[i - 1] * dp[i - 1]) / denom;
+    }
+    out[n - 1] = dp[n - 1];
+    for i in (0..n.saturating_sub(1)).rev() { out[i] = dp[i] - cp[i] * out[i + 1]; }
+    out
+}
+
+fn solve3x3(a: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
+    let mut m = [a[0], a[1], a[2]];
+    let mut v = *b;
+    for col in 0..3 {
+        let mut piv = col;
+        for r in col + 1..3 { if m[r][col].abs() > m[piv][col].abs() { piv = r; } }
+        m.swap(col, piv); v.swap(col, piv);
+        let pv = m[col][col];
+        for r in col + 1..3 {
+            let f = m[r][col] / pv;
+            for cc in col..3 { m[r][cc] -= f * m[col][cc]; }
+            v[r] -= f * v[col];
+        }
+    }
+    let mut x = [0.0f64; 3];
+    for i in (0..3).rev() { let mut s = v[i]; for j in i + 1..3 { s -= m[i][j] * x[j]; } x[i] = s / m[i][i]; }
+    x
+}
+
+struct PiecewiseCubic { knots: Vec<f64>, coef: Vec<[f64; 4]> }
+
+impl PiecewiseCubic {
+    fn eval(&self, xq: f64) -> f64 {
+        let k = &self.knots;
+        let m = k.len() - 1;
+        let i = if xq <= k[0] { 0 } else if xq >= k[m] { m - 1 } else {
+            let p = k.partition_point(|&v| v <= xq); (p - 1).clamp(0, m - 1)
+        };
+        let t = xq - k[i];
+        let c = self.coef[i];
+        c[0] * t * t * t + c[1] * t * t + c[2] * t + c[3]
+    }
+}
+
+/// scipy.interpolate.CubicSpline (bc_type='not-a-knot', s=0).
+fn cubic_spline_1d(x: &[f64], y: &[f64]) -> PiecewiseCubic {
+    let n = x.len();
+    let m = n - 1;
+    let mut dx = vec![0.0f64; m];
+    let mut slope = vec![0.0f64; m];
+    for i in 0..m { dx[i] = x[i + 1] - x[i]; slope[i] = (y[i + 1] - y[i]) / dx[i]; }
+
+    if n < 2 {
+        return PiecewiseCubic { knots: x.to_vec(), coef: vec![] };
+    }
+    if n == 2 {
+        return PiecewiseCubic { knots: x.to_vec(), coef: vec![[0.0, 0.0, slope[0], y[0]]] };
+    }
+
+    let s: Vec<f64> = if n == 3 {
+        let a = [[1.0, 1.0, 0.0], [dx[1], 2.0 * (dx[0] + dx[1]), dx[0]], [0.0, 1.0, 1.0]];
+        let rhs3 = [2.0 * slope[0], 3.0 * (dx[0] * slope[1] + dx[1] * slope[0]), 2.0 * slope[1]];
+        solve3x3(&a, &rhs3).to_vec()
+    } else {
+        let mut lo = vec![0.0f64; n - 1];
+        let mut di = vec![0.0f64; n];
+        let mut up = vec![0.0f64; n - 1];
+        let mut rhs = vec![0.0f64; n];
+        for i in 1..n - 1 {
+            di[i] = 2.0 * (dx[i - 1] + dx[i]);
+            up[i] = dx[i - 1];
+            lo[i - 1] = dx[i];
+            rhs[i] = 3.0 * (dx[i] * slope[i - 1] + dx[i - 1] * slope[i]);
+        }
+        // not-a-knot start
+        di[0] = dx[1];
+        up[0] = x[2] - x[0];
+        let d0 = x[2] - x[0];
+        rhs[0] = ((dx[0] + 2.0 * d0) * dx[1] * slope[0] + dx[0] * dx[0] * slope[1]) / d0;
+        // not-a-knot end (scipy: dx[-1], dx[-2], slope[-1], slope[-2])
+        di[n - 1] = dx[n - 2];
+        lo[n - 2] = x[n - 1] - x[n - 3];
+        let dn = x[n - 1] - x[n - 3];
+        rhs[n - 1] = (dx[n - 2] * dx[n - 2] * slope[n - 3] + (2.0 * dn + dx[n - 2]) * dx[n - 3] * slope[n - 2]) / dn;
+        thomas_solve(&lo, &di, &up, &rhs)
+    };
+
+    let mut coef = vec![[0.0f64; 4]; m];
+    for i in 0..m {
+        let t = (s[i] + s[i + 1] - 2.0 * slope[i]) / dx[i];
+        coef[i] = [t / dx[i], (slope[i] - s[i]) / dx[i] - t, s[i], y[i]];
+    }
+    PiecewiseCubic { knots: x.to_vec(), coef }
+}
+
+/// scipy.interpolate.RectBivariateSpline(y1, x1, z, kx=3, ky=3, s=0)(gy, gx)
+/// == tensor-product CubicSpline (not-a-knot) along axis0 then axis1.
+fn rect_bivariate_spline_3(
+    y1: &[f64], x1: &[f64], z: &numpy::ndarray::ArrayView2<f64>, gy: &[f64], gx: &[f64],
+) -> numpy::ndarray::Array2<f64> {
+    let n0 = z.shape()[0];
+    let n1 = z.shape()[1];
+    // Step 1: interp along axis 0 (rows) at gy, for each column j.
+    let mut mid = vec![0.0f64; gy.len() * n1];
+    for j in 0..n1 {
+        let col: Vec<f64> = (0..n0).map(|i| z[[i, j]]).collect();
+        let spl = cubic_spline_1d(y1, &col);
+        for (k, &q) in gy.iter().enumerate() { mid[k * n1 + j] = spl.eval(q); }
+    }
+    // Step 2: interp along axis 1 (cols) at gx, for each row k.
+    let mut out = numpy::ndarray::Array2::<f64>::zeros((gy.len(), gx.len()));
+    for k in 0..gy.len() {
+        let row: Vec<f64> = (0..n1).map(|j| mid[k * n1 + j]).collect();
+        let spl = cubic_spline_1d(x1, &row);
+        for (j, &q) in gx.iter().enumerate() { out[[k, j]] = spl.eval(q); }
+    }
+    out
+}
+
+
 #[pymodule]
 fn openpiv_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fft_correlate_circular, m)?)?;
@@ -1713,6 +1863,7 @@ fn openpiv_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(normalize_intensity, m)?)?;
     m.add_function(wrap_pyfunction!(deform_image_2d, m)?)?;
     m.add_function(wrap_pyfunction!(extended_search_area_piv_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(rect_bivariate_spline, m)?)?;
     Ok(())
 }
 
