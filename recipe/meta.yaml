@@ -1,41 +1,48 @@
-{% set data = load_setup_py_data(setup_file="../setup.py",
-  from_recipe_dir=True) %}
+{% set name = "openpiv" %}
+{% set version = "0.27.1" %}
+{% set python_min = "3.11" %}
 
 package:
-  name: openpiv
-  version: {{ data.get('version') }}
+  name: {{ name }}
+  version: {{ version }}
 
 source:
   path: ..
 
 build:
-  number: 0
   noarch: python
-  script: {{ PYTHON }} -m pip install . -vv
+  number: 0
+  script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
 
 requirements:
-  build:
-    - python >=3.7
-    - poetry
+  host:
+    - python {{ python_min }}
     - pip
+    - hatchling
   run:
-    - python >=3.7
-    - numpy
-    - imageio
-    - matplotlib-base
-    - scikit-image
-    - scipy
-    - natsort
-    - tqdm
-    - arm_pyart
+    - python >={{ python_min }}
+    - numpy >=2.0.0
+    - imageio >=2.35.0
+    - matplotlib-base >=3.8.0
+    - scikit-image >=0.23.0
+    - scipy >=1.11.0
+    - natsort >=8.4.0
+    - pyyaml >=6.0
+    - tqdm >=4.66.0
+    - pillow >=13.0.0
 
 test:
   imports:
     - openpiv
+  requires:
+    - pytest
+    - python {{ python_min }}
+  commands:
+    - pytest -v --pyargs openpiv
 
 about:
-  home: https://github.com/openpiv/openpiv
-  license: GPLv3
-  license_file: LICENSE.txt
-  summary: "Open Source Particle Image Velocimetry"
+  home: https://github.com/OpenPIV/openpiv-python
+  license: GPL-3.0-only
+  license_file: ../LICENSE.txt
+  summary: Open Source Particle Image Velocimetry
   doc_url: http://openpiv.readthedocs.io/
