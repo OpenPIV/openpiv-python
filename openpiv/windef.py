@@ -155,7 +155,7 @@ def process_image_pair(args, settings, save_path):
         # mark those points on the grid of PIV inside the mask
         # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
 
-        grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
+        grid_mask = scn.map_coordinates(image_mask, [y, x], order=0).astype(bool)
 
     # mask the velocity
     u = np.ma.masked_array(u, mask=grid_mask)
@@ -249,7 +249,7 @@ def process_image_pair(args, settings, save_path):
 
         if image_mask is not None:
             # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
-            grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
+            grid_mask = scn.map_coordinates(image_mask, [y, x], order=0).astype(bool)
             u = np.ma.masked_array(u, mask=grid_mask)
             v = np.ma.masked_array(v, mask=grid_mask)
         else:
@@ -280,7 +280,7 @@ def process_image_pair(args, settings, save_path):
 
     if image_mask is not None:
         # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
-        grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
+        grid_mask = scn.map_coordinates(image_mask, [y, x], order=0).astype(bool)
         u = np.ma.masked_array(u, mask=grid_mask)
         v = np.ma.masked_array(v, mask=grid_mask)
     else:
@@ -920,7 +920,7 @@ def multipass_img_deform(
     # reapply the image mask to the new grid
     if settings.static_mask is not None:
         # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
-        grid_mask = scn.map_coordinates(settings.static_mask, [y, x]).astype(bool)
+        grid_mask = scn.map_coordinates(settings.static_mask, [y, x], order=0).astype(bool)
     else:
         grid_mask = np.zeros_like(u, dtype=bool)
 

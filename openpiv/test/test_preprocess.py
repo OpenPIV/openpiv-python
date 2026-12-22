@@ -473,6 +473,18 @@ def test_prepare_mask_on_grid():
     assert grid_mask.dtype == bool
 
 
+@pytest.mark.parametrize("dtype", [bool, np.uint8, np.float32, np.float64])
+def test_prepare_mask_on_grid_dtype(dtype):
+    """The masked grid points must not depend on the type of the mask"""
+    mask = np.zeros((128, 128), dtype=dtype)
+    mask[40:80, 40:80] = 1
+    x, y = np.meshgrid(np.arange(8, 128, 16), np.arange(8, 128, 16))
+
+    grid_mask = prepare_mask_on_grid(x, y, mask)
+
+    np.testing.assert_array_equal(grid_mask, mask[y, x].astype(bool))
+
+
 def test_prepare_mask_from_polygon():
     """Test prepare_mask_from_polygon function"""
     # Create grid coordinates
