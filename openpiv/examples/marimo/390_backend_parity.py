@@ -54,7 +54,7 @@ def _(a_img, b_img, backend, windef):
 
 
 @app.cell
-def _(mo, elapsed, result):
+def _(mo, np, elapsed, result):
     _x, _y, _u, _v, _f = result
     mo.md(f"Elapsed **{elapsed:.3f} s**; median displacement `u={np.median(_u):.2f} px`, `v={np.median(_v):.2f} px` (expected `3, -2`).")
     return

@@ -35,7 +35,7 @@ def _(mo):
 
 
 @app.cell
-def _(dtype, windef):
+def _(dtype, np, windef):
     import tempfile, pathlib
     _np_dtype = {"int32": np.int32, "int64": np.int64, "uint16": np.uint16}[dtype.value]
     _s = windef.Settings(window_size=_np_dtype(32), overlap=_np_dtype(16))

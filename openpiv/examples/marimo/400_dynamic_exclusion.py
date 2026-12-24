@@ -53,7 +53,7 @@ def _(a_img, b_img, backend, passes, windef):
     return result
 
 @app.cell
-def _(mo, result):
+def _(mo, np, result):
     _x, _y, _u, _v, _f = result
     mo.md(f"Grid {_u.shape}; flagged vectors: **{int(np.sum(_f))}** (bright object region).")
     return

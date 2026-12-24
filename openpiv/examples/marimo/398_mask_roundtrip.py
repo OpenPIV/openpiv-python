@@ -35,7 +35,7 @@ def _(mo):
 
 
 @app.cell
-def _(extent, windef):
+def _(extent, np, windef):
     import tempfile, pathlib
     _tmp = pathlib.Path(tempfile.mkdtemp())
     _mask = np.zeros((192, 192), dtype=bool)
@@ -51,7 +51,7 @@ def _(extent, windef):
 
 @app.cell
 def _(mo, np, reloaded):
-    mo.md(f"Reloaded mask: {_mask_count(reloaded) if False else int(np.sum(reloaded.static_mask))} masked pixels, shape {reloaded.static_mask.shape}.")
+    mo.md(f"Reloaded mask: {int(np.sum(reloaded.static_mask))} masked pixels, shape {reloaded.static_mask.shape}.")
     return
 
 @app.cell
