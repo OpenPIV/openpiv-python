@@ -1,5 +1,5 @@
 import pathlib
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from importlib.resources import files
 
 import numpy as np
@@ -184,21 +184,25 @@ class PIVSettings:
 
     @classmethod
     def from_yaml(cls, path):
-        """Load settings from a YAML file."""
-        import pathlib
+        """Load a YAML mapping with the same validation as direct construction.
 
+        Missing settings use their defaults. Unknown keys are ignored.
+        """
         import yaml
 
         with open(path) as f:
             data = yaml.load(f, Loader=yaml.FullLoader)
-        obj = cls()
-        for key, value in (data or {}).items():
-            if not hasattr(obj, key):
-                continue
-            if "path" in key.lower() and isinstance(value, str):
-                try:
-                    value = pathlib.Path(value)
-                except Exception:  # noqa: BLE001, S110
-                    pass
-            setattr(obj, key, value)
-        return obj
+        if data is None:
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError("PIV settings YAML must contain a mapping.")
+
+        kwargs = {
+            field.name: data[field.name]
+            for field in fields(cls)
+            if field.init and field.name in data
+        }
+        for key in ("filepath_images", "save_path"):
+            if isinstance(kwargs.get(key), str):
+                kwargs[key] = pathlib.Path(kwargs[key])
+        return cls(**kwargs)
