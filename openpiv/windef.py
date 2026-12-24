@@ -49,6 +49,12 @@ from openpiv._backend import (
 Settings = PIVSettings
 
 
+def _check_frame_pair(frame_a, frame_b):
+    # np.where would silently broadcast a single row or column during masking.
+    if frame_a.shape != frame_b.shape:
+        raise ValueError("Both frames must have the same shape.")
+
+
 def _static_mask(settings, shape):
     """Accept either a full-frame mask or one already cropped to the ROI."""
     if settings.static_mask is None:
@@ -76,6 +82,7 @@ def prepare_images(
     """
     frame_a = tools.imread(file_a)
     frame_b = tools.imread(file_b)
+    _check_frame_pair(frame_a, frame_b)
 
     # crop to roi
     if settings.roi == "full":
@@ -157,6 +164,7 @@ class PIVProcessor:
         Masked u and v have zero underlying values. Flags indicate outliers.
         Display and file output options are ignored here.
         """
+        _check_frame_pair(frame_a, frame_b)
         mask = _static_mask(self.settings, frame_a.shape)
         if image_mask is not None:
             image_mask = np.asarray(image_mask, dtype=bool)
@@ -373,7 +381,13 @@ def piv(settings: "PIVSettings") -> pathlib.Path:
     try:
         write_status("running")
         settings.to_yaml(save_path / "settings.yaml")
-        task.run(func=_PIVWorker(settings, save_path), n_cpus=settings.n_cpus)
+        # Forking after a serial Rust pass can leave workers without Rayon threads.
+        parallel_rust = settings.n_cpus > 1 and metadata["backend_used"] == "rust"
+        task.run(
+            func=_PIVWorker(settings, save_path),
+            n_cpus=settings.n_cpus,
+            start_method="spawn" if parallel_rust else None,
+        )
         write_status("completed")
     except BaseException as error:
         try:
@@ -926,11 +940,13 @@ def multipass_img_deform(
     # validate in the multi-pass by default
     flags = validation.typical_validation(u, v, s2n, settings, show_plots=show_plots)
 
-    n_invalid = int(np.count_nonzero(np.asarray(flags, dtype=bool)))
-    if n_invalid == flags.size:
+    usable = ~grid_mask
+    n_usable = np.count_nonzero(usable)
+    n_invalid = np.count_nonzero(np.asarray(flags, dtype=bool) & usable)
+    if n_usable and n_invalid == n_usable:
         raise ValueError(
             "Multi-pass validation invalidated every vector "
-            f"({n_invalid}/{flags.size}); check correlation, sig2noise, "
+            f"({n_invalid}/{n_usable}); check correlation, sig2noise, "
             "and validation thresholds."
         )
 

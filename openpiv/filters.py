@@ -172,10 +172,11 @@ def replace_outliers(
     """
     # Treat permanent exclusions as missing neighbors, never as fill targets.
     grid_mask = np.ma.getmask(u)
-    invalid = np.ma.filled(flags, False)
+    invalid = np.asarray(np.ma.filled(flags, False), dtype=bool)
 
     def replace_component(component):
-        values = np.ma.array(component, mask=grid_mask, copy=True)
+        dtype = np.result_type(component, np.float32)
+        values = np.ma.array(component, dtype=dtype, mask=grid_mask, copy=True)
         values.data[invalid] = np.nan
         return replace_nans(
             values, method=method, max_iter=max_iter, tol=tol, kernel_size=kernel_size

@@ -691,7 +691,7 @@ class Multiprocesser:
                 "Something failed loading the image file. No images were found. Please check directory and image template name."
             )
 
-    def run(self, func, n_cpus=1):
+    def run(self, func, n_cpus=1, *, start_method=None):
         """Start to process images.
 
         Parameters
@@ -703,6 +703,8 @@ class Multiprocesser:
         n_cpus : int
             the number of processes to launch in parallel.
             For debugging purposes use n_cpus=1
+        start_method : str, optional
+            Multiprocessing start method for this pool only.
 
         """
 
@@ -726,7 +728,7 @@ class Multiprocesser:
                     pass
             os.environ["RAYON_NUM_THREADS"] = str(cap)
             try:
-                with multiprocessing.Pool(
+                with multiprocessing.get_context(start_method).Pool(
                     processes=n_cpus,
                     initializer=_set_rayon_threads_in_worker,
                     initargs=(str(cap),),

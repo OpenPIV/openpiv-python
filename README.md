@@ -198,6 +198,11 @@ arrays. Use `np.ma.getmaskarray(u)` for exclusions and `flags` for outliers.
 For an ROI, supply the pair mask in cropped image coordinates. The static
 mask may cover the original image or the cropped ROI.
 
+Parallel Rust batches use fresh worker processes so a previous serial run
+can safely initialize the Rust thread pool. In scripts, put calls to
+`windef.piv(settings)` with `n_cpus > 1` inside an `if __name__ == "__main__":`
+guard. Use one worker for interactive sessions without an importable script.
+
 The `piv.simple_piv` and `piv.process_pair` shortcuts remain available for
 single-pass analysis with an optional extended search area. They return
 signal-to-noise values and invalid-vector flags, respectively, as their

@@ -1,5 +1,3 @@
-import pathlib
-import tempfile
 import numpy as np
 import pytest
 from imageio.v3 import imwrite
@@ -80,44 +78,42 @@ def test_first_pass_and_multipass_deform_with_rust():
     assert np.allclose(v2, test_process.SHIFT_V, atol=test_process.THRESHOLD)
 
 
-def test_multiprocessing_piv_with_rust_backend():
-    """Verify windef.piv with multiprocessing n_cpus=2 and backend='rust'."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmp_path = pathlib.Path(tmpdir)
-        img_dir = tmp_path / "images"
-        img_dir.mkdir()
-        out_dir = tmp_path / "output"
-        out_dir.mkdir()
+def test_multiprocessing_piv_with_rust_backend(tmp_path):
+    """A serial run initializes Rayon before the parallel replay."""
+    img_dir = tmp_path / "images"
+    img_dir.mkdir()
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
 
-        frame_a, frame_b = test_process.create_pair(image_size=128)
-        for i in range(2):
-            imwrite(img_dir / f"test_{i:02d}_a.tif", frame_a.astype(np.uint8))
-            imwrite(img_dir / f"test_{i:02d}_b.tif", frame_b.astype(np.uint8))
+    frame_a, frame_b = test_process.create_pair(image_size=128)
+    for i in range(2):
+        imwrite(img_dir / f"test_{i:02d}_a.tif", frame_a.astype(np.uint8))
+        imwrite(img_dir / f"test_{i:02d}_b.tif", frame_b.astype(np.uint8))
 
-        settings = PIVSettings()
-        settings.filepath_images = img_dir
-        settings.save_path = out_dir
-        settings.save_folder_suffix = "rust_test"
-        settings.frame_pattern_a = "test_*_a.tif"
-        settings.frame_pattern_b = "test_*_b.tif"
-        settings.windowsizes = (32, 16)
-        settings.overlap = (16, 8)
-        settings.num_iterations = 2
-        settings.backend = "rust"
-        settings.n_cpus = 1
-        settings.show_plot = False
-        settings.save_plot = False
-        settings.show_all_plots = False
-        settings.sig2noise_validate = False
+    settings = PIVSettings()
+    settings.filepath_images = img_dir
+    settings.save_path = out_dir
+    settings.save_folder_suffix = "rust_test"
+    settings.frame_pattern_a = "test_*_a.tif"
+    settings.frame_pattern_b = "test_*_b.tif"
+    settings.windowsizes = (32, 16)
+    settings.overlap = (16, 8)
+    settings.num_iterations = 2
+    settings.backend = "rust"
+    settings.n_cpus = 1
+    settings.show_plot = False
+    settings.save_plot = False
+    settings.show_all_plots = False
+    settings.sig2noise_validate = False
 
-        windef.piv(settings)
-
-        result_folders = list(out_dir.glob("OpenPIV_results_*"))
-        assert len(result_folders) == 1
-        txt_files = sorted(list(result_folders[0].glob("*.txt")))
-        assert len(txt_files) == 2
-        for f in txt_files:
-            assert f.stat().st_size > 0
+    serial = windef.piv(settings)
+    settings.n_cpus = 2
+    parallel = windef.piv(settings)
+    assert serial != parallel
+    for i in range(2):
+        name = f"field_A{i:04d}.txt"
+        expected = (serial / name).read_bytes()
+        assert expected and (parallel / name).read_bytes() == expected
 
 
 @pytest.mark.parametrize("order", [1, 3])

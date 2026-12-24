@@ -148,3 +148,40 @@ def test_invalid_static_mask_shape(pair):
     settings = windef.Settings(static_mask=np.ones((1, 192), dtype=bool))
     with pytest.raises(ValueError, match="shape"):
         windef.PIVProcessor(settings).process(*pair)
+
+
+@pytest.mark.parametrize("source", ["files", "arrays"])
+def test_mask_cannot_broadcast_a_short_frame(pair, monkeypatch, source):
+    a, b = pair
+    frames = (a, b[:1])
+    settings = windef.Settings(static_mask=np.zeros_like(a, bool), num_iterations=1)
+    images = iter(frames)
+    monkeypatch.setattr(windef.tools, "imread", lambda _: next(images))
+    with pytest.raises(ValueError, match="same shape"):
+        if source == "files":
+            windef.prepare_images("a", "b", settings)
+        else:
+            windef.PIVProcessor(settings).process(*frames)
+
+
+def test_all_usable_vectors_rejected(pair):
+    mask = np.zeros_like(pair[0], bool)
+    mask[16, 16] = True  # One excluded center on the 11 x 11 second grid.
+    settings = windef.Settings(
+        num_iterations=2, validation_first_pass=False, min_max_u_disp=(50, 60)
+    )
+    with pytest.raises(ValueError, match="120/120"):
+        windef.PIVProcessor(settings).process(*pair, image_mask=mask)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.int16])
+def test_integer_flags_replace_only_marked_vectors(dtype):
+    data = np.arange(25, dtype=dtype).reshape(5, 5)
+    original = data.copy()
+    data[2, 2] = 99
+    flags = np.zeros(data.shape, np.uint8)
+    flags[2, 2] = 1
+    result = filters.replace_outliers(data, -data, flags, w=2 * data, kernel_size=1)
+    for component, scale in zip(result, (1, -1, 2)):
+        np.testing.assert_allclose(component, scale * original)
+    assert data[2, 2] == 99

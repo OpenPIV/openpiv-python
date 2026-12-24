@@ -116,7 +116,7 @@ def test_snapshot_detaches_caller_mask(tmp_path, monkeypatch):
     settings = windef.Settings(save_path=tmp_path)
     settings.static_mask = np.zeros((6, 6), dtype=bool)
 
-    def inspect(self, func, n_cpus):
+    def inspect(self, func, n_cpus, *, start_method):
         settings.static_mask[:] = True
         saved = windef.Settings.from_yaml(func.save_path / "settings.yaml")
         np.testing.assert_array_equal(saved.static_mask, func.settings.static_mask)
