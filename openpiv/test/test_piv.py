@@ -156,9 +156,10 @@ def test_piv_example_no_plots():
 
 def test_process_pair():
     """Test process_pair function"""
-    # Create test images
-    frame_a, frame_b = create_test_pair(image_size=64, shift=(2, 2))
-    
+    # Sparse particles give a distinct peak above the default S/N threshold.
+    frame_a = (np.random.default_rng(42).random((64, 64)) < 0.1).astype(float)
+    frame_b = np.roll(frame_a, (2, 2), axis=(0, 1))
+
     # Run process_pair
     x, y, u, v, mask = piv.process_pair(
         frame_a, frame_b,
@@ -363,33 +364,34 @@ def test_process_pair_with_plotting():
         plt.close('all')
 
 
+@pytest.mark.parametrize("shortcut", [piv.simple_piv, piv.process_pair])
+@pytest.mark.parametrize("backend", ["scipy", "auto"])
 @pytest.mark.parametrize("dt", [0.5, 1.0, 2.0])
-def test_simple_piv_with_different_dt(dt):
-    """Test simple_piv with different dt values"""
-    # Create test images
-    frame_a, frame_b = create_test_pair(image_size=64, shift=(2, 2))
-    
-    # Run simple_piv with the specified dt
-    x, y, u, v, s2n = piv.simple_piv(
-        frame_a, frame_b,
-        dt=dt,
-        plot=False
+def test_shortcut_velocity(shortcut, backend, dt):
+    a = np.random.default_rng(0).random((96, 96))
+    b = np.roll(a, (2, 3), axis=(0, 1))
+    _, _, u, v, _ = shortcut(
+        a, b, dt=dt, validation_method=None, plot=False, backend=backend
     )
-    
-    # Check that results are not None
-    assert x is not None
-    assert y is not None
-    assert u is not None
-    assert v is not None
-    assert s2n is not None
-    
-    # Check that the velocity values are consistent regardless of dt
-    # (The implementation doesn't scale velocities with dt)
-    valid_mask = ~np.isnan(u)
-    if np.any(valid_mask):
-        # Just verify that we have positive u values and negative v values
-        assert np.mean(u[valid_mask]) > 0
-        assert np.mean(v[valid_mask]) < 0
+    np.testing.assert_allclose([np.ma.median(u), np.ma.median(v)], [3 / dt, -2 / dt], atol=0.05)
+
+
+@pytest.mark.parametrize("shortcut", [piv.simple_piv, piv.process_pair])
+def test_shortcut_global_std_only_replaces_outlier(shortcut):
+    # A single outlier on a 7x7 grid exceeds the default five-sigma cutoff.
+    a = np.zeros((128, 128))
+    u = np.ones((7, 7))
+    u[2, 2] = 100
+    with patch.object(
+        piv.pyprocess, "extended_search_area_piv",
+        return_value=(u, np.zeros_like(u), np.ones_like(u)),
+    ):
+        _, _, filtered, _, last = shortcut(a, a, validation_method="global_std", plot=False)
+    np.testing.assert_allclose(filtered, 1)
+    if shortcut is piv.process_pair:
+        assert last.sum() == 1 and last[2, 2]
+    else:
+        np.testing.assert_array_equal(last, 1)
 
 
 def test_simple_piv_with_invalid_inputs():
@@ -438,3 +440,11 @@ def test_process_pair_with_different_parameters():
         assert u is not None
         assert v is not None
         assert mask is not None
+
+
+def test_process_pair_all_vectors_below_threshold():
+    """No replacement is possible when the whole field is rejected."""
+    frame_a, frame_b = create_test_pair(image_size=64, shift=(2, 2))
+    _, _, u, v, mask = piv.process_pair(frame_a, frame_b, s2n_threshold=2.0)
+    assert mask.all()
+    assert np.isnan(u).all() and np.isnan(v).all()

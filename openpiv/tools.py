@@ -120,6 +120,8 @@ def display_vector_field_from_arrays(
     ax: Optional[Any] = None,
     width: Optional[float] = 0.0025,
     show_invalid: Optional[bool] = True,
+    *,
+    show: bool = True,
     **kw
 ):
     """Displays quiver plot of the data in five arrays: x, y, u, v and flags.
@@ -157,6 +159,9 @@ def display_vector_field_from_arrays(
     show_invalid : bool, optional
         show or not the invalid vectors, default is True
 
+    show : bool, optional
+        Call pyplot.show() after drawing. Set False to save the figure first.
+
 
     See Also
     --------
@@ -179,12 +184,12 @@ def display_vector_field_from_arrays(
 
     """
 
-    if isinstance(u, np.ma.MaskedArray):
-        u = u.filled(0.)
-        v = v.filled(0.)
-
-    if mask is None:
-        mask = np.zeros_like(u, dtype=int)
+    # Fill each component independently. Never write into caller-owned arrays.
+    u = np.ma.filled(u, 0)
+    v = np.ma.filled(v, 0)
+    if mask is not None:
+        u = np.where(mask, 0, u)
+        v = np.where(mask, 0, v)
 
     if flags is None:
         flags = np.zeros_like(u, dtype=int)
@@ -201,20 +206,8 @@ def display_vector_field_from_arrays(
         ymax = np.amax(y) + window_size / (2 * scaling_factor)
         ax.imshow(im, cmap="Greys_r", extent=[0.0, xmax, 0.0, ymax])
 
-    # first mask whatever has to be masked
-    u[mask.astype(bool)] = 0.
-    v[mask.astype(bool)] = 0.
-
-    # now mark the valid/invalid vectors
-    invalid = flags > 0  # mask.astype("bool")
+    invalid = flags > 0
     valid = ~invalid
-
-    # visual conversion for the data on image
-    # to be consistent with the image coordinate system
-
-    # if on_img:
-    #     y = y.max() - y
-    #     v *= -1
 
     ax.quiver(
         x[valid],
@@ -237,13 +230,9 @@ def display_vector_field_from_arrays(
             **kw,
         )
 
-    # if on_img is False:
-    #     ax.invert_yaxis()
-
     ax.set_aspect(1.)
-    # fig.canvas.set_window_title('Vector field, '+str(np.count_nonzero(invalid))+' wrong vectors')
-
-    plt.show()
+    if show:
+        plt.show()
 
     return fig, ax
 
@@ -257,6 +246,8 @@ def display_vector_field(
     ax: Optional[Any] = None,
     width: Optional[float] = 0.0025,
     show_invalid: Optional[bool] = True,
+    *,
+    show: bool = True,
     **kw
 ):
     """ Displays quiver plot of the data stored in the file
@@ -285,6 +276,9 @@ def display_vector_field(
     show_invalid : bool, optional
         show or not the invalid vectors, default is True
 
+    show : bool, optional
+        Call pyplot.show() after drawing. Set False to save the figure first.
+
 
     See Also
     --------
@@ -307,69 +301,19 @@ def display_vector_field(
 
     """
 
-    # print(f' Loading {filename} which exists {filename.exists()}')
-    a = np.loadtxt(filename)
-    # parse
-    x, y, u, v, flags, mask = a[:, 0], a[:,
-                                         1], a[:, 2], a[:, 3], a[:, 4], a[:, 5]
-
-    if ax is None:
-        fig, ax = plt.subplots()
-    else:
-        fig = ax.get_figure()
-
-    if on_img is True:  # plot a background image
-        im = imread(image_name)
-        im = negative(im)  # plot negative of the image for more clarity
-        xmax = np.amax(x) + window_size / (2 * scaling_factor)
-        ymax = np.amax(y) + window_size / (2 * scaling_factor)
-        ax.imshow(im, cmap="Greys_r", extent=[0.0, xmax, 0.0, ymax])
-
-    # first mask whatever has to be masked
-    u[mask.astype(bool)] = 0.
-    v[mask.astype(bool)] = 0.
-
-    # now mark the valid/invalid vectors
-    invalid = flags > 0  # mask.astype("bool")
-    valid = ~invalid
-
-    # visual conversion for the data on image
-    # to be consistent with the image coordinate system
-
-    # if on_img:
-    #     y = y.max() - y
-    #     v *= -1
-
-    ax.quiver(
-        x[valid],
-        y[valid],
-        u[valid],
-        v[valid],
-        color="b",
+    field = np.loadtxt(filename, ndmin=2)
+    return display_vector_field_from_arrays(
+        *field[:, :6].T,
+        on_img=on_img,
+        image_name=image_name,
+        window_size=window_size,
+        scaling_factor=scaling_factor,
+        ax=ax,
         width=width,
-        **kw
+        show_invalid=show_invalid,
+        show=show,
+        **kw,
     )
-
-    if show_invalid and len(invalid) > 0:
-        ax.quiver(
-            x[invalid],
-            y[invalid],
-            u[invalid],
-            v[invalid],
-            color="r",
-            width=width,
-            **kw,
-        )
-
-    # if on_img is False:
-    #     ax.invert_yaxis()
-
-    ax.set_aspect(1.)
-    # fig.canvas.set_window_title('Vector field, '+str(np.count_nonzero(invalid))+' wrong vectors')
-
-    plt.show()
-
-    return fig, ax
 
 
 def imread(filename, flatten=0):
