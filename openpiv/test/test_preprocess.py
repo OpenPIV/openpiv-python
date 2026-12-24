@@ -473,6 +473,25 @@ def test_prepare_mask_on_grid():
     assert grid_mask.dtype == bool
 
 
+@pytest.mark.parametrize("dtype", [bool, np.uint8, np.float32, np.float64])
+def test_prepare_mask_on_grid_dtype(dtype):
+    """The masked grid points must not depend on the type of the mask.
+
+    Regression test from PR #388 (grumpyboomer): cubic interpolation of a
+    float mask spreads nonzero values outside the mask; nearest-pixel
+    sampling (order=0, bool conversion) makes all dtypes agree.
+    """
+    mask = np.zeros((96, 128), dtype=dtype)
+    mask[20:50, 70:110] = 1
+    # Points between the pixels, some of them next to the edges of the mask
+    x, y = np.meshgrid(np.arange(1.7, 127, 4), np.arange(3.3, 95, 4))
+
+    grid_mask = prepare_mask_on_grid(x, y, mask)
+
+    nearest = mask[np.rint(y).astype(int), np.rint(x).astype(int)]
+    np.testing.assert_array_equal(grid_mask, nearest.astype(bool))
+
+
 def test_prepare_mask_from_polygon():
     """Test prepare_mask_from_polygon function"""
     # Create grid coordinates
