@@ -140,25 +140,42 @@ u, v, s2n = pyprocess.extended_search_area_piv(
 )
 ```
 
-#### 3. Multi-Pass Window Deformation (`windef`)
+#### 3. One or more passes with the same processor
+
+Use `windef.PIVProcessor` to process prepared image arrays. The first pass
+correlates the original images. Each additional pass uses the previous
+displacements to deform the images and refine the estimate.
 
 ```python
-from openpiv import windef, tools
+from openpiv import tools, windef
 
-settings = windef.PIVSettings()
-settings.windowsizes = (64, 32, 16)
-settings.overlap = (32, 16, 8)
+settings = windef.PIVSettings(
+    windowsizes=(64, 32, 16),
+    overlap=(32, 16, 8),
+    num_iterations=1,
+    backend="scipy",
+)
+processor = windef.PIVProcessor(settings)
+frame_a = tools.imread(settings.filepath_images / settings.frame_pattern_a)
+frame_b = tools.imread(settings.filepath_images / settings.frame_pattern_b)
+
+# Inspect the coarse field, then run all three passes from the original images.
+coarse = processor.process(frame_a, frame_b)
 settings.num_iterations = 3
-
-# Choose backend in PIVSettings: 'auto', 'rust', or 'scipy'
-settings.backend = "auto"
-
-frame_a = tools.imread("exp1_001_a.bmp")
-frame_b = tools.imread("exp1_001_b.bmp")
-
-# Executes all deformation passes with the chosen backend
-x, y, u, v, mask = windef.simple_multipass(frame_a, frame_b, settings)
+x, y, u, v, flags = processor.process(frame_a, frame_b)
 ```
+
+The processor reads the current settings on each call. Use `scipy` or `python`
+to study the NumPy/SciPy implementation, `rust` for installed acceleration,
+or `auto` for automatic selection. Coordinates and displacements are in pixels
+with positive y upward. True flags identify invalid vectors. Batch processing
+with `windef.piv(settings)` also applies the time interval and spatial scaling.
+
+The `piv.simple_piv` and `piv.process_pair` shortcuts remain available for
+single-pass analysis with an optional extended search area. They return
+signal-to-noise values and invalid-vector flags, respectively, as their
+fifth output. The `windef.simple_multipass` and `windef.multigrid_windef`
+functions use the shared processor.
 
 ---
 

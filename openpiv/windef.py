@@ -123,6 +123,157 @@ def prepare_images(
     return (frame_a, frame_b, image_mask)
 
 
+class PIVProcessor:
+    """Run one or more PIV passes on prepared 2D image pairs.
+
+    Set settings.num_iterations to 1 for a single interrogation. Each
+    additional pass deforms the images using the previous displacement field.
+    The processor can be reused across pairs and validates settings at each call.
+    """
+
+    def __init__(self, settings: PIVSettings | None = None):
+        self.settings = settings if settings is not None else PIVSettings()
+
+    def process(self, frame_a: np.ndarray, frame_b: np.ndarray):
+        """Return x, y, u, v and invalid-vector flags, in pixels with y upward.
+
+        Inputs are prepared images. File loading, ROI selection and dynamic
+        masking belong to prepare_images. Batch output applies dt and scaling.
+        """
+        mask = self.settings.static_mask
+        if mask is not None:
+            frame_a = np.where(mask, 0, frame_a)
+            frame_b = np.where(mask, 0, frame_b)
+        x, y, u, v, _, flags = self._run_passes(frame_a, frame_b, mask)
+        u = np.ma.fix_invalid(u, fill_value=0.0).filled(0.0)
+        v = np.ma.fix_invalid(v, fill_value=0.0).filled(0.0)
+        x, y, u, v = transform_coordinates(x, y, u, v)
+        return x, y, u, v, flags
+
+    def _first_field(self, frame_a, frame_b, image_mask):
+        settings = self.settings
+        # "first pass"
+        x, y, u, v, s2n = first_pass(frame_a, frame_b, settings)
+
+        if settings.show_all_plots:
+            plt.figure()
+            plt.quiver(x, y, u, v, np.sqrt(u**2 + v**2))
+            plt.gca().invert_yaxis()
+            plt.title("First pass")
+
+        grid_mask = (
+            np.zeros_like(u, dtype=bool)
+            if image_mask is None
+            else scn.map_coordinates(image_mask, [y, x]).astype(bool)
+        )
+
+        # mask the velocity
+        u = np.ma.masked_array(u, mask=grid_mask)
+        v = np.ma.masked_array(v, mask=grid_mask)
+
+        if settings.show_all_plots:
+            plt.figure()
+            plt.quiver(x, y, u, v, np.sqrt(u**2 + v**2))
+            plt.gca().invert_yaxis()
+            plt.title("Grid masked arrays")
+
+        if settings.validation_first_pass:
+            flags = validation.typical_validation(u, v, s2n, settings)
+        else:
+            flags = np.zeros_like(u, dtype=bool)
+
+        if settings.show_all_plots:
+            plt.figure()
+            plt.quiver(x, y, u, v, color="r")
+            plt.gca().invert_yaxis()
+            plt.gca().set_aspect(1.0)
+            plt.title("after first pass validation new, inverted")
+            plt.show()
+
+        # Later passes interpolate this field, so they need gaps filled.
+        if settings.replace_vectors or settings.num_iterations > 1:
+            u, v = filters.replace_outliers(
+                u,
+                v,
+                flags,
+                method=settings.filter_method,
+                max_iter=settings.max_filter_iteration,
+                kernel_size=settings.filter_kernel_size,
+            )
+
+        if settings.smoothn:
+            u, *_ = smoothn.smoothn(u, s=settings.smoothn_p)
+            v, *_ = smoothn.smoothn(v, s=settings.smoothn_p)
+
+            # enforce grid_mask that possibly destroyed by smoothing
+            u = np.ma.masked_array(u, mask=grid_mask)
+            v = np.ma.masked_array(v, mask=grid_mask)
+
+        if settings.show_all_plots:
+            plt.figure()
+            plt.quiver(x, y, u, -1 * v)
+            plt.gca().invert_yaxis()
+            plt.gca().set_aspect(1.0)
+            plt.title("before multi pass, inverted")
+            plt.show()
+
+        return x, y, u, v, grid_mask, flags
+
+    def _run_passes(self, frame_a, frame_b, image_mask):
+        settings = self.settings
+        settings.validate()
+        x, y, u, v, grid_mask, flags = self._first_field(frame_a, frame_b, image_mask)
+        for i in range(1, settings.num_iterations):
+            x, y, u, v, grid_mask, flags = multipass_img_deform(
+                frame_a,
+                frame_b,
+                i,
+                x,
+                y,
+                u,
+                v,
+                settings,
+            )
+
+            # If the smoothing is active, we do it at each pass
+            # but not the last one
+            if settings.smoothn is True and i < settings.num_iterations - 1:
+                u, _dummy_u1, _dummy_u2, _dummy_u3 = smoothn.smoothn(
+                    u, s=settings.smoothn_p
+                )
+                v, _dummy_v1, _dummy_v2, _dummy_v3 = smoothn.smoothn(
+                    v, s=settings.smoothn_p
+                )
+            if not isinstance(u, np.ma.MaskedArray):
+                raise ValueError("not a masked array anymore")
+
+            if image_mask is not None:
+                grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
+                u = np.ma.masked_array(u, mask=grid_mask)
+                v = np.ma.masked_array(v, mask=grid_mask)
+            else:
+                u = np.ma.masked_array(u, np.ma.nomask)
+                v = np.ma.masked_array(v, np.ma.nomask)
+
+            if settings.show_all_plots:
+                plt.figure()
+                plt.quiver(x, y, u, -1 * v, color="r")
+                plt.gca().set_aspect(1.0)
+                plt.gca().invert_yaxis()
+                plt.title("end of the multipass, invert")
+                plt.show()
+
+        if settings.show_all_plots and settings.num_iterations > 1:
+            plt.figure()
+            plt.quiver(x, y, u, -1 * v)
+            plt.gca().invert_yaxis()
+            plt.gca().set_aspect(1.0)
+            plt.title("after multi pass, before saving, inverted")
+            plt.show()
+
+        return x, y, u, v, grid_mask, flags
+
+
 def process_image_pair(args, settings, save_path):
     """A function to process each image pair."""
     file_a, file_b, counter = args
@@ -146,157 +297,8 @@ def process_image_pair(args, settings, save_path):
         ax[1].set_title("Frame B")
         plt.show()
 
-    # "first pass"
-    x, y, u, v, s2n = first_pass(frame_a, frame_b, settings)
-
-    if settings.show_all_plots:
-        plt.figure()
-        plt.quiver(x, y, u, v, np.sqrt(u**2 + v**2))
-        plt.gca().invert_yaxis()
-        plt.title("First pass")
-
-    # " Image masking "
-    # note that grid_mask keeps only the user-supplied image masking
-    # the invalid vectors are treated separately using a different
-    # marker
-    if image_mask is None:
-        grid_mask = np.zeros_like(u, dtype=bool)
-    else:
-        # mask_coords = preprocess.mask_coordinates(image_mask)
-        # mark those points on the grid of PIV inside the mask
-        # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
-
-        grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
-
-    # mask the velocity
-    u = np.ma.masked_array(u, mask=grid_mask)
-    v = np.ma.masked_array(v, mask=grid_mask)
-
-    if settings.show_all_plots:
-        plt.figure()
-        plt.quiver(x, y, u, v, np.sqrt(u**2 + v**2))
-        plt.gca().invert_yaxis()
-        plt.title("Grid masked arrays")
-
-    # validation also masks the u,v and returns another flags
-    # the question is whether to merge the two masks or just keep for the
-    # reference
-    if settings.validation_first_pass:
-        flags = validation.typical_validation(u, v, s2n, settings)
-    else:
-        flags = np.zeros_like(u, dtype=bool)
-
-    if settings.show_all_plots:
-        plt.figure()
-        plt.quiver(x, y, u, v, color="r")
-        plt.gca().invert_yaxis()
-        plt.gca().set_aspect(1.0)
-        plt.title("after first pass validation new, inverted")
-        plt.show()
-
-    # "filter to replace the values that where marked by the validation"
-    if (settings.num_iterations == 1 and settings.replace_vectors) or (
-        settings.num_iterations > 1
-    ):
-        # for multi-pass we cannot have holes in the data
-        # after the first pass
-        u, v = filters.replace_outliers(
-            u,
-            v,
-            flags,
-            method=settings.filter_method,
-            max_iter=settings.max_filter_iteration,
-            kernel_size=settings.filter_kernel_size,
-        )
-
-        # "adding masks to add the effect of all the validations"
-    if settings.smoothn:
-        u, *_ = smoothn.smoothn(u, s=settings.smoothn_p)
-        v, *_ = smoothn.smoothn(v, s=settings.smoothn_p)
-
-        # enforce grid_mask that possibly destroyed by smoothing
-        u = np.ma.masked_array(u, mask=grid_mask)
-        v = np.ma.masked_array(v, mask=grid_mask)
-
-    if settings.show_all_plots:
-        plt.figure()
-        plt.quiver(x, y, u, -1 * v)
-        plt.gca().invert_yaxis()
-        plt.gca().set_aspect(1.0)
-        plt.title("before multi pass, inverted")
-        plt.show()
-
-    # if not isinstance(u, np.ma.MaskedArray):
-    #     raise ValueError("Expected masked array")
-
-    # Multi pass
-    for i in range(1, settings.num_iterations):
-        # if not isinstance(u, np.ma.MaskedArray):
-        #     raise ValueError("Expected masked array")
-
-        x, y, u, v, grid_mask, flags = multipass_img_deform(
-            frame_a,
-            frame_b,
-            i,
-            x,
-            y,
-            u,
-            v,
-            settings,
-            # mask_coords=mask_coords
-        )
-
-        # If the smoothing is active, we do it at each pass
-        # but not the last one
-        if settings.smoothn is True and i < settings.num_iterations - 1:
-            u, _dummy_u1, _dummy_u2, _dummy_u3 = smoothn.smoothn(
-                u, s=settings.smoothn_p
-            )
-            v, _dummy_v1, _dummy_v2, _dummy_v3 = smoothn.smoothn(
-                v, s=settings.smoothn_p
-            )
-        if not isinstance(u, np.ma.MaskedArray):
-            raise ValueError("not a masked array anymore")
-
-        if image_mask is not None:
-            # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
-            grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
-            u = np.ma.masked_array(u, mask=grid_mask)
-            v = np.ma.masked_array(v, mask=grid_mask)
-        else:
-            u = np.ma.masked_array(u, np.ma.nomask)
-            v = np.ma.masked_array(v, np.ma.nomask)
-
-        if settings.show_all_plots:
-            plt.figure()
-            plt.quiver(x, y, u, -1 * v, color="r")
-            plt.gca().set_aspect(1.0)
-            plt.gca().invert_yaxis()
-            plt.title("end of the multipass, invert")
-            plt.show()
-
-    if settings.show_all_plots and settings.num_iterations > 1:
-        plt.figure()
-        plt.quiver(x, y, u, -1 * v)
-        plt.gca().invert_yaxis()
-        plt.gca().set_aspect(1.0)
-        plt.title("after multi pass, before saving, inverted")
-        plt.show()
-
-    # we now use only 0s instead of the image
-    # masked regions.
-    # we could do Nan, not sure what is best
-    u = u.filled(0.0)
-    v = v.filled(0.0)
-
-    if image_mask is not None:
-        # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
-        grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
-        u = np.ma.masked_array(u, mask=grid_mask)
-        v = np.ma.masked_array(v, mask=grid_mask)
-    else:
-        u = np.ma.masked_array(u, np.ma.nomask)
-        v = np.ma.masked_array(v, np.ma.nomask)
+    processor = PIVProcessor(settings)
+    x, y, u, v, grid_mask, flags = processor._run_passes(frame_a, frame_b, image_mask)
 
     # pixel / frame -> pixel / second
     u /= settings.dt
@@ -1036,32 +1038,7 @@ def simple_multipass(
     """Compute pixel displacements and validation flags on a multi-pass grid."""
     if settings is None:
         settings = PIVSettings(windowsizes=(64, 32), overlap=(32, 16), num_iterations=2)
-    else:
-        settings.validate()
-
-    x, y, u, v, s2n = first_pass(frame_a, frame_b, settings)
-
-    grid_mask = np.zeros_like(u, dtype=bool)
-
-    u = np.ma.array(u, mask=grid_mask)
-    v = np.ma.array(v, mask=grid_mask)
-
-    flags = validation.typical_validation(u, v, s2n, settings)
-    u, v = filters.replace_outliers(u, v, flags)
-
-    # multipass
-    for i in range(1, settings.num_iterations):
-        x, y, u, v, grid_mask, flags = multipass_img_deform(
-            frame_a, frame_b, i, x, y, u, v, settings
-        )
-
-    # replance NaNs by zeros
-    u = np.ma.fix_invalid(u, fill_value=0.0)
-    v = np.ma.fix_invalid(v, fill_value=0.0)
-
-    # note the use of .data for masked arrays
-    x, y, u, v = transform_coordinates(x, y, u.data, v.data)
-    return (x, y, u, v, flags)
+    return PIVProcessor(settings).process(frame_a, frame_b)
 
 
 def multigrid_windef(
