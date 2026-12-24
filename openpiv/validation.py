@@ -476,6 +476,10 @@ def typical_validation(
     >>> mask = typical_validation(u, v, s2n, settings)
     """
 
+    # A fully excluded grid has no measurements to validate or statistics to fit.
+    if np.ma.isMaskedArray(u) and not u.count():
+        return np.ma.array(np.zeros(u.shape, dtype=bool), mask=u.mask)
+
     if show_plots is None:
         show_plots = settings.show_all_plots
     if show_plots:

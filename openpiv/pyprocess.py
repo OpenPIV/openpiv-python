@@ -1280,8 +1280,9 @@ def vectorized_correlation_to_displacements(corr: np.ndarray,
 
     # no noisy `print`; invalid windows are returned as NaN and handled
     # downstream by `filters.replace_outliers`. (count available via `invalid`)
-    if len(invalid) >= corr.shape[0]: # in case something goes horribly wrong
-        return np.zeros((np.size(corr, 0), 2))*np.nan
+    if len(invalid) == corr.shape[0]:
+        shape = (corr.shape[0],) if n_rows is None or n_cols is None else (n_rows, n_cols)
+        return np.full(shape, np.nan), np.full(shape, np.nan)
     
     #points
     c = corr[ind, peaks1_i, peaks1_j]

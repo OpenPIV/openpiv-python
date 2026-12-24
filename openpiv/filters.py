@@ -170,40 +170,16 @@ def replace_outliers(
         been replaced
 
     """
-    # we shall now replace NaNs only at flags positions,
-    # regardless the grid_mask (which is a user-provided masked region)
+    # Treat permanent exclusions as missing neighbors, never as fill targets.
+    grid_mask = np.ma.getmask(u)
+    invalid = np.ma.filled(flags, False)
 
-    
-    has_mask = isinstance(u, np.ma.MaskedArray)
-    grid_mask = np.ma.getmaskarray(u).copy() if has_mask else np.ma.nomask
-
-    u_data = np.array(np.ma.getdata(u), copy=True)
-    v_data = np.array(np.ma.getdata(v), copy=True)
-
-    u_data[flags] = np.nan
-    v_data[flags] = np.nan
-    
-    uf = replace_nans(
-        u_data, method=method, max_iter=max_iter, tol=tol,
-        kernel_size=kernel_size
-    )
-    vf = replace_nans(
-        v_data, method=method, max_iter=max_iter, tol=tol,
-        kernel_size=kernel_size
-    )
-
- 
-    uf = np.ma.masked_array(uf, mask=grid_mask)
-    vf = np.ma.masked_array(vf, mask=grid_mask)
-
-    if isinstance(w, np.ndarray):
-        w_data = np.array(np.ma.getdata(w), copy=True)
-        w_data[flags] = np.nan
-        wf = replace_nans(
-            w_data, method=method, max_iter=max_iter, tol=tol,
-            kernel_size=kernel_size
+    def replace_component(component):
+        values = np.ma.array(component, mask=grid_mask, copy=True)
+        values.data[invalid] = np.nan
+        return replace_nans(
+            values, method=method, max_iter=max_iter, tol=tol, kernel_size=kernel_size
         )
-        wf = np.ma.masked_array(wf, mask=grid_mask)
-        return uf, vf, wf
-    
-    return uf, vf
+
+    components = (u, v) if w is None else (u, v, w)
+    return tuple(replace_component(component) for component in components)

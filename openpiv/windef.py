@@ -48,6 +48,19 @@ from openpiv._backend import (
 Settings = PIVSettings
 
 
+def _static_mask(settings, shape):
+    """Accept either a full-frame mask or one already cropped to the ROI."""
+    if settings.static_mask is None:
+        return None
+    mask = np.asarray(settings.static_mask, dtype=bool)
+    if mask.shape != shape and settings.roi != "full":
+        y0, y1, x0, x1 = settings.roi
+        mask = mask[y0:y1, x0:x1]
+    if mask.shape != shape:
+        raise ValueError("static_mask shape must match the image or prepared ROI.")
+    return mask
+
+
 def prepare_images(
     file_a: pathlib.Path,
     file_b: pathlib.Path,
@@ -60,8 +73,6 @@ def prepare_images(
         file_b (pathlib.Path): filename of frame B
         settings (_type_): windef.Settings()
     """
-    image_mask = None
-
     frame_a = tools.imread(file_a)
     frame_b = tools.imread(file_b)
 
@@ -83,8 +94,8 @@ def prepare_images(
     if settings.show_all_plots:
         _plots.overlay(frame_a, frame_b)
 
-    if settings.static_mask is not None:
-        image_mask = settings.static_mask
+    image_mask = _static_mask(settings, frame_a.shape)
+    if image_mask is not None:
         frame_a = np.where(image_mask, 0, frame_a)
         frame_b = np.where(image_mask, 0, frame_b)
 
@@ -130,21 +141,37 @@ class PIVProcessor:
     def __init__(self, settings: PIVSettings | None = None):
         self.settings = settings if settings is not None else PIVSettings()
 
-    def process(self, frame_a: np.ndarray, frame_b: np.ndarray):
+    def process(
+        self,
+        frame_a: np.ndarray,
+        frame_b: np.ndarray,
+        image_mask: np.ndarray | None = None,
+    ):
         """Return x, y, u, v and invalid-vector flags, in pixels with y upward.
 
         Inputs are prepared images. File loading, ROI selection and dynamic
         masking belong to prepare_images. Batch output applies dt and scaling.
+        Pass the third output of prepare_images as image_mask. True pixels
+        are excluded in addition to the static mask, for this pair only.
+        Masked u and v have zero underlying values. Flags indicate outliers.
         Display and file output options are ignored here.
         """
-        mask = self.settings.static_mask
+        mask = _static_mask(self.settings, frame_a.shape)
+        if image_mask is not None:
+            image_mask = np.asarray(image_mask, dtype=bool)
+            if image_mask.shape != frame_a.shape:
+                raise ValueError("image_mask shape must match the prepared frames.")
+            mask = image_mask if mask is None else np.logical_or(mask, image_mask)
         if mask is not None:
             frame_a = np.where(mask, 0, frame_a)
             frame_b = np.where(mask, 0, frame_b)
-        x, y, u, v, _, flags = self._run_passes(frame_a, frame_b, mask)
+        x, y, u, v, grid_mask, flags = self._run_passes(frame_a, frame_b, mask)
         u = np.ma.fix_invalid(u, fill_value=0.0).filled(0.0)
         v = np.ma.fix_invalid(v, fill_value=0.0).filled(0.0)
         x, y, u, v = transform_coordinates(x, y, u, v)
+        if mask is not None:
+            u = np.ma.array(u, mask=grid_mask)
+            v = np.ma.array(v, mask=grid_mask)
         return x, y, u, v, flags
 
     def _first_field(self, frame_a, frame_b, image_mask, diagnostics):
@@ -158,7 +185,7 @@ class PIVProcessor:
         grid_mask = (
             np.zeros_like(u, dtype=bool)
             if image_mask is None
-            else scn.map_coordinates(image_mask, [y, x]).astype(bool)
+            else preprocess.prepare_mask_on_grid(x, y, image_mask)
         )
 
         # mask the velocity
@@ -218,6 +245,7 @@ class PIVProcessor:
                 u,
                 v,
                 settings,
+                image_mask=image_mask,
                 show_plots=diagnostics is not None,
             )
 
@@ -232,14 +260,6 @@ class PIVProcessor:
                 )
             if not isinstance(u, np.ma.MaskedArray):
                 raise ValueError("not a masked array anymore")
-
-            if image_mask is not None:
-                grid_mask = scn.map_coordinates(image_mask, [y, x]).astype(bool)
-                u = np.ma.masked_array(u, mask=grid_mask)
-                v = np.ma.masked_array(v, mask=grid_mask)
-            else:
-                u = np.ma.masked_array(u, np.ma.nomask)
-                v = np.ma.masked_array(v, np.ma.nomask)
 
             if diagnostics is not None:
                 diagnostics.filtered(i + 1, x, y, u, v)
@@ -656,6 +676,7 @@ def multipass_img_deform(
     settings: "PIVSettings",
     backend: str | None = None,
     *,
+    image_mask: np.ndarray | None = None,
     show_plots: bool | None = None,
 ):
     """
@@ -703,6 +724,9 @@ def multipass_img_deform(
 
     interpolation_order : int
         the order of the spline interpolation used for the image deformation
+
+    image_mask : ndarray, optional
+        Combined image exclusions for this pair. Defaults to the static mask.
 
     show_plots : bool, optional
         Override settings.show_all_plots for this pass.
@@ -880,12 +904,14 @@ def multipass_img_deform(
     u += u_pre
     v += v_pre
 
-    # reapply the image mask to the new grid
-    if settings.static_mask is not None:
-        # grid_mask = preprocess.prepare_mask_on_grid(x, y, mask_coords)
-        grid_mask = scn.map_coordinates(settings.static_mask, [y, x]).astype(bool)
-    else:
-        grid_mask = np.zeros_like(u, dtype=bool)
+    # Apply the pair's exclusions before validation and neighborhood filtering.
+    if image_mask is None:
+        image_mask = _static_mask(settings, frame_a.shape)
+    grid_mask = (
+        np.zeros_like(u, dtype=bool)
+        if image_mask is None
+        else preprocess.prepare_mask_on_grid(x, y, image_mask)
+    )
 
     u = np.ma.masked_array(u, mask=grid_mask)
     v = np.ma.masked_array(v, mask=grid_mask)

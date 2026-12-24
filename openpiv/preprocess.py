@@ -187,7 +187,9 @@ def prepare_mask_on_grid(
     Returns:
         np.ndarray: boolean array of the size of x,y with 1 where the values are masked
     """
-    return map_coordinates(image_mask, [y,x]).astype(bool)
+    # Exclusions are categorical. Cubic interpolation spreads nonzero values
+    # from floating-point masks into unrelated interrogation windows.
+    return map_coordinates(np.asarray(image_mask, dtype=bool), [y, x], order=0)
 
 
 def normalize_array(array, axis = None):
