@@ -28,12 +28,9 @@ def _(mo):
 
 @app.cell
 def _(mo):
-    passes = mo.ui.slider(1, 3, value=2, label="Passes (num_iterations)")
     backend = mo.ui.dropdown(["auto", "scipy", "rust"], value="auto", label="Backend")
-    mo.hstack([passes, backend])
-    return backend, passes
-
-
+    backend
+    return backend
 
 @app.cell
 def _(np):
@@ -41,30 +38,32 @@ def _(np):
     _a = _rng.integers(0, 256, (192, 192), dtype=np.uint8)
     a_img = _a
     b_img = np.roll(_a, (2, 3), axis=(0, 1))
-    return a_img, b_img
+    shift = (2, 3)  # (rows, cols) -> v = -2 px, u = +3 px
+    return a_img, b_img, shift
 
 @app.cell
-def _(a_img, b_img, backend, passes, windef):
-    _settings = windef.Settings(num_iterations=int(passes.value), backend=backend.value)
-    result = windef.PIVProcessor(_settings).process(a_img, b_img)
-    return result
-
-
+def _(a_img, b_img, backend, windef):
+    _settings = windef.Settings(backend=backend.value)
+    processor = windef.PIVProcessor(_settings)
+    results = {}
+    for _n in (1, 2, 3):
+        _settings.num_iterations = _n
+        results[_n] = processor.process(a_img, b_img)
+    return results
 
 @app.cell
-def _(mo, np, result, shift):
-    _x, _y, _u, _v, _flags = result
-    _med = [float(np.median(_u)), float(np.median(_v))]
-    mo.md(f"Median measured displacement (u, v) = **{_med} px**; expected `(u, v) = ({shift[1]}, {-shift[0]}) px` (v is y-upward). Grid: {_u.shape}.")
+def _(mo, np, results, shift):
+    _lines = []
+    for _n, _r in sorted(results.items()):
+        _lines.append(f"- {_n} pass(es): grid {_r[2].shape}, median (u, v) = ({np.median(_r[2]):.2f}, {np.median(_r[3]):.2f}) px")
+    mo.md("Expected (u, v) = (3, -2) px for every pass count:\n" + "\n".join(_lines))
     return
 
 @app.cell
-def _(np, result, shift):
-    _x, _y, _u, _v, _flags = result
-    assert _u.shape == _v.shape
-    assert np.allclose([np.median(_u), np.median(_v)], [shift[1], -shift[0]], atol=0.15), "median displacement does not match known shift"
+def _(np, results, shift):
+    for _r in results.values():
+        assert np.allclose([np.median(_r[2]), np.median(_r[3])], [shift[1], -shift[0]], atol=0.15)
     return
-
 
 if __name__ == "__main__":
     app.run()

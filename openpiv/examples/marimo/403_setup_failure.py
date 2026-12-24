@@ -29,34 +29,46 @@ def _(mo):
 @app.cell
 def _(mo):
     fail_mode = mo.ui.dropdown(["snapshot", "metadata", "none"], value="none", label="Injected failure")
-    mo.md(f"Injected failure: `{fail_mode.value}`. A failure must not reserve a results directory.")
+    mo.md(f"Injected failure: `{fail_mode.value}`. A failure during `windef.piv` must surface the first exception and leave no reserved results directory behind.")
     return fail_mode
-
-
 
 @app.cell
 def _(fail_mode, windef):
-    import tempfile, pathlib
+    import pathlib, tempfile
+    from openpiv import settings as _settings_io
     _tmp = pathlib.Path(tempfile.mkdtemp())
     _s = windef.Settings(save_path=_tmp, num_iterations=1)
     if fail_mode.value == "none":
-        outcome = "no failure injected"
+        outcome = "no failure injected (batch would run on bundled test1 data)"
+        reserved = None
     else:
-        outcome = f"would fail at {fail_mode.value} (see test_batch_reproducibility)"
-    return outcome
-
-
+        _orig = _settings_io._write_yaml
+        def _boom(path, data):
+            if fail_mode.value == "metadata" or "settings" in str(path):
+                raise RuntimeError(f"injected {fail_mode.value} failure")
+            return _orig(path, data)
+        _settings_io._write_yaml = _boom
+        try:
+            windef.piv(_s)
+            outcome = "unexpected success"
+        except Exception as _e:
+            outcome = f"raised: {type(_e).__name__}: {_e}"
+        finally:
+            _settings_io._write_yaml = _orig
+        reserved = list(_tmp.glob("OpenPIV_results_*"))
+    return outcome, reserved
 
 @app.cell
-def _(mo, outcome):
-    mo.md(f"**{outcome}** — the regression tests in `test_batch_reproducibility.py` monkeypatch `_write_yaml` to prove the first exception is preserved and no directory is reserved.")
+def _(mo, outcome, reserved):
+    mo.md(f"**{outcome}**\nReserved directories left: `{reserved}`")
     return
 
 @app.cell
-def _(outcome):
-    assert isinstance(outcome, str) and outcome
+def _(outcome, reserved):
+    if reserved is not None:
+        assert reserved == [], f"reserved directories leaked: {reserved}"
+    assert outcome
     return
-
 
 if __name__ == "__main__":
     app.run()

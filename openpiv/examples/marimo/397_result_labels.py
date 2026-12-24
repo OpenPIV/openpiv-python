@@ -29,24 +29,17 @@ def _(mo):
 @app.cell
 def _(mo):
     label = mo.ui.text(value="run_001", label="Result label")
-    mo.md(f"Label `{label.value}` is validated before any directory is reserved.")
+    mo.md(f"Label `{label.value}` is validated through `save_folder_suffix` before any directory is reserved.")
     return label
-
-
 
 @app.cell
 def _(label, windef):
-    import tempfile, pathlib
-    _tmp = pathlib.Path(tempfile.mkdtemp())
-    _s = windef.Settings(save_path=_tmp, result_label=str(label.value))
     try:
-        _s.validate()
-        outcome = f"accepted: {_s.result_label}"
+        windef.Settings(save_folder_suffix=str(label.value)).validate()
+        outcome = f"accepted: {label.value}"
     except Exception as _e:
         outcome = f"rejected: {_e}"
     return outcome
-
-
 
 @app.cell
 def _(mo, outcome):
@@ -57,7 +50,6 @@ def _(mo, outcome):
 def _(outcome):
     assert outcome.startswith(("accepted:", "rejected:"))
     return
-
 
 if __name__ == "__main__":
     app.run()
