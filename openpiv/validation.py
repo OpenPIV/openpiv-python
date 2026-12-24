@@ -26,11 +26,7 @@ from scipy.ndimage import generic_filter
 import matplotlib.pyplot as plt
 from openpiv.settings import PIVSettings
 
-try:
-    import openpiv_rust
-    HAS_RUST = True
-except ImportError:
-    HAS_RUST = False
+from openpiv._backend import HAS_RUST, openpiv_rust, resolve_backend
 
 
 def _local_nanmedian(a: np.ndarray, size: int) -> np.ndarray:
@@ -329,7 +325,7 @@ def local_norm_median_val(
         masked_u = u
         masked_v = v
 
-    if (backend == "rust" or (backend == "auto" and HAS_RUST)) and masked_u.ndim == 2 and masked_v.ndim == 2:
+    if resolve_backend(backend, HAS_RUST) == "rust" and masked_u.ndim == 2 and masked_v.ndim == 2:
         return openpiv_rust.local_norm_median_val(
             np.ascontiguousarray(masked_u, dtype=np.float64),
             np.ascontiguousarray(masked_v, dtype=np.float64),
@@ -509,6 +505,7 @@ def typical_validation(
         flag_m = local_norm_median_val(
             u,
             v,
+            backend=settings.backend,
             ε=0.2, # use the recomended value at this point, later add user's input for this
             threshold=settings.median_threshold,
             size=settings.median_size

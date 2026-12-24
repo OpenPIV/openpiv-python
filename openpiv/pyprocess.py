@@ -10,11 +10,13 @@ from scipy.fft import rfft2 as rfft2_, irfft2 as irfft2_
 from numpy.fft import fftshift as fftshift_
 from scipy.signal import convolve2d as conv_
 
-try:
-    import openpiv_rust
-    HAS_RUST = True
-except ImportError:
-    HAS_RUST = False
+from openpiv._backend import (
+    HAS_RUST,
+    fft_backend,
+    fused_correlation,
+    openpiv_rust,
+    resolve_backend,
+)
 
 
 
@@ -167,18 +169,7 @@ def sliding_window_array(
     if isinstance(overlap, int):
         overlap = (overlap, overlap)
 
-    if backend == "rust":
-        if not HAS_RUST:
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
-        if image.ndim == 2:
-            return openpiv_rust.sliding_window_array(
-                np.ascontiguousarray(image, dtype=np.float64),
-                (int(window_size[0]), int(window_size[1])),
-                (int(overlap[0]), int(overlap[1])),
-            )
-    elif backend == "auto" and HAS_RUST and image.ndim == 2:
+    if resolve_backend(backend, HAS_RUST) == "rust" and image.ndim == 2:
         return openpiv_rust.sliding_window_array(
             np.ascontiguousarray(image, dtype=np.float64),
             (int(window_size[0]), int(window_size[1])),
@@ -411,17 +402,7 @@ def find_subpixel_peak_position(corr, subpixel_method="gaussian", backend="auto"
     if subpixel_method not in ("gaussian", "centroid", "parabolic"):
         raise ValueError(f"Method not implemented {subpixel_method}")
 
-    if backend == "rust":
-        if not HAS_RUST:
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
-        if corr.ndim == 2:
-            return openpiv_rust.find_subpixel_peak_position(
-                np.ascontiguousarray(corr, dtype=np.float64),
-                subpixel_method=subpixel_method,
-            )
-    elif backend == "auto" and HAS_RUST and corr.ndim == 2:
+    if resolve_backend(backend, HAS_RUST) == "rust" and corr.ndim == 2:
         return openpiv_rust.find_subpixel_peak_position(
             np.ascontiguousarray(corr, dtype=np.float64),
             subpixel_method=subpixel_method,
@@ -517,18 +498,11 @@ def sig2noise_ratio(
         the signal to noise ratios from the correlation maps.
 
     """
-    if backend == "rust":
-        if not HAS_RUST:
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
-        if correlation.ndim == 3 and sig2noise_method in ("peak2peak", "peak2mean"):
-            return openpiv_rust.sig2noise_ratio(
-                np.ascontiguousarray(correlation, dtype=np.float64),
-                sig2noise_method=sig2noise_method,
-                width=int(width),
-            )
-    elif backend == "auto" and HAS_RUST and correlation.ndim == 3 and sig2noise_method in ("peak2peak", "peak2mean"):
+    if (
+        resolve_backend(backend, HAS_RUST) == "rust"
+        and correlation.ndim == 3
+        and sig2noise_method in ("peak2peak", "peak2mean")
+    ):
         return openpiv_rust.sig2noise_ratio(
             np.ascontiguousarray(correlation, dtype=np.float64),
             sig2noise_method=sig2noise_method,
@@ -736,11 +710,6 @@ def fft_correlate_images(
         number of worker threads for scipy.fft (default: None for single thread,
         pass -1 for all CPU cores)
     """
-    if backend not in ("auto", "rust", "scipy", "python"):
-        raise ValueError(
-            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
-        )
-
     use_default_scipy_funcs = (
         conj is np.conj
         and rfft2 is rfft2_
@@ -748,17 +717,10 @@ def fft_correlate_images(
         and fftshift is fftshift_
         and workers is None
     )
-    use_rust = (
-        backend == "rust"
-        or correlation_method in ("circular_rust", "rust")
-        or (backend == "auto" and HAS_RUST and use_default_scipy_funcs)
-    )
-
-    if use_rust:
-        if not HAS_RUST:
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
+    engine = fft_backend(backend, HAS_RUST, correlation_method, use_default_scipy_funcs)
+    if correlation_method in ("rust", "circular_rust"):
+        correlation_method = "circular"
+    if engine == "rust":
         # The Rust kernels operate on batches of windows (n, h, w), while the
         # public API also accepts a single 2D image pair. Promote 2D inputs and
         # drop the batch axis again before returning.
@@ -853,20 +815,7 @@ def normalize_intensity(window, backend: str = "auto"):
     window :  2d np.ndarray or 3d np.ndarray
         the interrogation window array, with zero mean and variance 1
     """
-    if backend not in ("auto", "rust", "scipy", "python"):
-        raise ValueError(
-            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
-        )
-
-    use_rust = backend == "rust" or (
-        backend == "auto" and HAS_RUST and window.ndim == 3
-    )
-
-    if use_rust:
-        if not HAS_RUST:
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
+    if resolve_backend(backend, HAS_RUST) == "rust" and window.ndim == 3:
         return openpiv_rust.normalize_intensity(
             np.ascontiguousarray(window, dtype=np.float64),
             backend="rust",
@@ -1127,19 +1076,8 @@ def extended_search_area_piv(
     if any(size > length for size, length in zip(search_area_size, frame_a.shape)):
         raise ValueError("window size cannot be larger than the image")
 
-    if backend not in ("auto", "rust", "scipy", "python"):
-        raise ValueError(f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'.")
-
-    # Fused single-FFI-call Rust path: one call does sliding windows, masking,
-    # FFT correlation, subpixel displacement, and sig2noise.
-    use_rust_fused = (
-        backend == "rust" or (backend == "auto" and HAS_RUST)
-    ) and correlation_method in ("circular", "linear") and not use_vectorized
-    if use_rust_fused:
-        if not HAS_RUST:
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
+    engine = fft_backend(backend, HAS_RUST, correlation_method)
+    if fused_correlation(engine, correlation_method, use_vectorized):
         fa = np.ascontiguousarray(frame_a, dtype=np.float64)
         fb = np.ascontiguousarray(frame_b, dtype=np.float64)
         u, v, sig2noise = openpiv_rust.extended_search_area_piv_2d(
@@ -1175,8 +1113,8 @@ def extended_search_area_piv(
         # before masking with zeros we need to remove
         # edges
 
-        aa = normalize_intensity(aa)
-        bb = normalize_intensity(bb)
+        aa = normalize_intensity(aa, backend=backend)
+        bb = normalize_intensity(bb, backend=backend)
 
         mask = np.zeros((search_area_size[0], search_area_size[1])).astype(aa.dtype)
         pady = int((search_area_size[0] - window_size[0]) / 2)
@@ -1253,19 +1191,11 @@ def correlation_to_displacement(corr, n_rows, n_cols,
     if subpixel_method not in ("gaussian", "centroid", "parabolic"):
         raise ValueError(f"Method not implemented {subpixel_method}")
 
-    if backend == "rust":
-        if not HAS_RUST:
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
-        if corr.ndim == 3 and corr.shape[0] == n_rows * n_cols:
-            return openpiv_rust.batch_correlation_to_displacement(
-                np.ascontiguousarray(corr, dtype=np.float64),
-                n_rows,
-                n_cols,
-                subpixel_method=subpixel_method,
-            )
-    elif backend == "auto" and HAS_RUST and corr.ndim == 3 and corr.shape[0] == n_rows * n_cols:
+    if (
+        resolve_backend(backend, HAS_RUST) == "rust"
+        and corr.ndim == 3
+        and corr.shape[0] == n_rows * n_cols
+    ):
         return openpiv_rust.batch_correlation_to_displacement(
             np.ascontiguousarray(corr, dtype=np.float64),
             n_rows,
@@ -1284,7 +1214,7 @@ def correlation_to_displacement(corr, n_rows, n_cols,
             # look at studying_correlations.ipynb
             # the find_subpixel_peak_position returns
             peak = np.array(find_subpixel_peak_position(corr[k*n_cols+m, :, :],
-                            subpixel_method=subpixel_method)) -\
+                            subpixel_method=subpixel_method, backend=backend)) -\
                             default_peak_position  # type: ignore
 
         # the horizontal shift from left to right is the u

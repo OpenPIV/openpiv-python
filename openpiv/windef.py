@@ -28,12 +28,13 @@ from openpiv.pyprocess import (
 from openpiv.settings import PIVSettings
 from openpiv.tools import Multiprocesser, display_vector_field, transform_coordinates
 
-try:
-    import openpiv_rust
-
-    HAS_RUST = True
-except ImportError:
-    HAS_RUST = False
+from openpiv._backend import (
+    HAS_RUST,
+    fft_backend,
+    fused_correlation,
+    openpiv_rust,
+    resolve_backend,
+)
 
 Settings = PIVSettings
 
@@ -360,24 +361,26 @@ def _results_directory(settings):
 
 def _run_metadata(settings):
     # The FFT backend can differ from the backend used for other processing.
-    rust = (
-        settings.backend == "rust"
-        or (settings.backend == "auto" and pyprocess.HAS_RUST)
-        or settings.correlation_method in ("rust", "circular_rust")
-    )
-    fused_f32 = (
-        rust and not settings.use_vectorized
-        and settings.correlation_method == "circular"
-        and settings.precision in ("f32", "float32")
-    )
+    engine = fft_backend(settings.backend, pyprocess.HAS_RUST, settings.correlation_method)
+    fused = fused_correlation(engine, settings.correlation_method, settings.use_vectorized)
+    precision = "input-dependent"
+    if engine == "rust":
+        use_f32 = (
+            fused
+            and settings.correlation_method == "circular"
+            and settings.precision in ("f32", "float32")
+        )
+        precision = "f32" if use_f32 else "f64"
     return {
         "openpiv_version": __version__,
         "python_version": platform.python_version(),
         "execution_timestamp": datetime.now(timezone.utc).isoformat(),
         "backend_requested": settings.backend,
-        "backend_used": "rust" if rust else "scipy",
+        "backend_used": engine,
+        "correlation_path": "fused" if fused else "separate",
+        "displacement_backend": "numpy" if settings.use_vectorized else engine,
         "precision_requested": settings.precision,
-        "fft_precision": ("f32" if fused_f32 else "f64") if rust else "input-dependent",
+        "fft_precision": precision,
     }
 
 
@@ -515,22 +518,8 @@ def _deform_image(
     backend: str = "auto",
 ) -> np.ndarray:
     """Deform a 2D image using Rust or SciPy map_coordinates."""
-    if backend not in ("auto", "rust", "scipy", "python"):
-        raise ValueError(
-            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
-        )
-
-    use_rust = False
-    if backend == "rust":
-        if not HAS_RUST or not hasattr(openpiv_rust, "deform_image_2d"):
-            raise ImportError(
-                "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-            )
-        use_rust = order in (1, 3)
-    elif backend == "auto" and HAS_RUST and hasattr(openpiv_rust, "deform_image_2d"):
-        use_rust = order in (1, 3)
-
-    if use_rust:
+    available = HAS_RUST and hasattr(openpiv_rust, "deform_image_2d")
+    if resolve_backend(backend, available) == "rust" and order in (1, 3):
         return openpiv_rust.deform_image_2d(
             np.ascontiguousarray(frame, dtype=np.float32),
             np.ascontiguousarray(coord_y, dtype=np.float32),
@@ -599,16 +588,7 @@ def deform_windows(
 
     # Validate the backend before doing any spline work so an invalid or
     # unavailable backend fails fast with a useful error.
-    if backend not in ("auto", "rust", "scipy", "python"):
-        raise ValueError(
-            f"Unknown backend '{backend}'. Choose from 'auto', 'rust', or 'scipy'."
-        )
-    if backend == "rust" and not (
-        HAS_RUST and hasattr(openpiv_rust, "deform_image_2d")
-    ):
-        raise ImportError(
-            "openpiv_rust is not installed. Build with maturin to enable Rust acceleration."
-        )
+    resolve_backend(backend, HAS_RUST and hasattr(openpiv_rust, "deform_image_2d"))
 
     frame = np.asarray(frame, dtype=np.float32)
     side_x, side_y, ut, vt = create_deformation_field(
