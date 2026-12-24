@@ -15,6 +15,15 @@ _SettingsLoader.add_constructor(
 )
 
 
+def _native_geometry(value):
+    """Keep scalar and rectangular pixel counts portable across YAML and engines."""
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, (tuple, list)):
+        return tuple(_native_geometry(item) for item in value)
+    return value
+
+
 def _axes(value, name):
     if type(value) is int:
         return (value, value)
@@ -201,6 +210,9 @@ class PIVSettings:
             self.overlap, (tuple, list)
         ):
             raise ValueError("windowsizes and overlap must be sequences.")
+        self.windowsizes = _native_geometry(self.windowsizes)
+        self.overlap = _native_geometry(self.overlap)
+        self.num_iterations = _native_geometry(self.num_iterations)
         if len(self.overlap) != len(self.windowsizes):
             raise ValueError(
                 f"overlap has {len(self.overlap)} entries but windowsizes has "
