@@ -1777,7 +1777,10 @@ fn extended_search_area_piv_2d<'py>(
     if sa_h < win_h || sa_w < win_w {
         return Err(PyValueError::new_err("Search size cannot be smaller than the window_size"));
     }
-    if win_w > fa.shape()[0] || win_h > fa.shape()[1] {
+    if fa.shape() != fb.shape() {
+        return Err(PyValueError::new_err("Both frames must have the same shape."));
+    }
+    if sa_h > fa.shape()[0] || sa_w > fa.shape()[1] {
         return Err(PyValueError::new_err("window size cannot be larger than the image"));
     }
 

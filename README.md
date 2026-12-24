@@ -140,25 +140,54 @@ u, v, s2n = pyprocess.extended_search_area_piv(
 )
 ```
 
-#### 3. Multi-Pass Window Deformation (`windef`)
+#### 3. One or more passes with the same processor
+
+Use `windef.PIVProcessor` to process prepared image arrays. The first pass
+correlates the original images. Each additional pass uses the previous
+displacements to deform the images and refine the estimate.
 
 ```python
-from openpiv import windef, tools
+from openpiv import tools, windef
 
-settings = windef.PIVSettings()
-settings.windowsizes = (64, 32, 16)
-settings.overlap = (32, 16, 8)
+settings = windef.PIVSettings(
+    windowsizes=(64, 32, 16),
+    overlap=(32, 16, 8),
+    num_iterations=1,
+    backend="scipy",
+)
+processor = windef.PIVProcessor(settings)
+frame_a = tools.imread(settings.filepath_images / settings.frame_pattern_a)
+frame_b = tools.imread(settings.filepath_images / settings.frame_pattern_b)
+
+# Inspect the coarse field, then run all three passes from the original images.
+coarse = processor.process(frame_a, frame_b)
 settings.num_iterations = 3
-
-# Choose backend in PIVSettings: 'auto', 'rust', or 'scipy'
-settings.backend = "auto"
-
-frame_a = tools.imread("exp1_001_a.bmp")
-frame_b = tools.imread("exp1_001_b.bmp")
-
-# Executes all deformation passes with the chosen backend
-x, y, u, v, mask = windef.simple_multipass(frame_a, frame_b, settings)
+x, y, u, v, flags = processor.process(frame_a, frame_b)
 ```
+
+The processor reads the current settings on each call. Use `scipy` or `python`
+to study the NumPy/SciPy implementation, `rust` for installed acceleration,
+or `auto` for automatic selection. Coordinates and displacements are in pixels
+with positive y upward. True flags identify invalid vectors. Batch processing
+with `windef.piv(settings)` also applies the time interval and spatial scaling.
+
+`processor.process()` runs without reading files, creating figures or writing
+results, even when the settings came from a batch with plotting enabled.
+For batch runs, `save_plot` writes the final PNG, `show_plot` displays the
+final field, and `show_all_plots` enables intermediate diagnostics. To draw
+an existing field without displaying it, use `show=False` with
+`tools.display_vector_field()` or `tools.display_vector_field_from_arrays()`
+and save or close the returned figure yourself.
+
+The `piv.simple_piv` and `piv.process_pair` shortcuts remain available for
+single-pass analysis with an optional extended search area. They return
+signal-to-noise values and invalid-vector flags, respectively, as their
+fifth output. Both shortcuts now divide displacement by `dt` exactly once.
+If you previously divided their results by `dt` manually, remove that step.
+Both accept floating-point images without discarding fractional intensities.
+
+The `windef.simple_multipass` and `windef.multigrid_windef`
+functions use the shared processor.
 
 ---
 
@@ -210,6 +239,7 @@ from openpiv import windef
 # 1. Create settings in Python
 settings = windef.Settings()
 settings.filepath_images = "./images"
+settings.save_path = "./results"
 settings.frame_pattern_a = "frame_a_*.tif"
 settings.frame_pattern_b = "frame_b_*.tif"
 settings.windowsizes = (64, 32, 16)
@@ -222,10 +252,39 @@ settings.to_yaml("my_settings.yaml")
 settings = windef.Settings.from_yaml("my_settings.yaml")
 
 # Run PIV
-windef.piv(settings)
+run_dir = windef.piv(settings)
+print(run_dir)
 ```
 
-Without YAML, just instantiate and modify `windef.Settings()` directly, as shown above.
+You can also pass Python settings directly to `windef.piv()`. Each batch
+validates the settings again, including edits made after construction.
+Set `num_iterations` to the number of passes to run. It defaults to 3 and
+cannot exceed the number of window sizes. Provide one overlap per window.
+For rectangular windows, both axes must have a nonnegative overlap smaller
+than the corresponding window dimension.
+
+The first batch creates `OpenPIV_results_16_test1` in this example. If that
+directory exists, the next batch creates a sibling ending in `_2`, then
+`_3`, and so on. Use the returned path to find the current vector files.
+
+- `settings.yaml` records all settings, including defaults and absolute input
+  and output directories. Update those paths if you move the images.
+- `settings.mask.npy` stores the optional static mask. Keep it beside the YAML
+  file when copying the configuration.
+- `run_metadata.yaml` records the UTC start time, OpenPIV and Python versions,
+  batch status and the FFT backend and precision. SciPy precision depends on
+  the input dtype. Other processing steps can use different backends.
+
+To repeat a run with the same input files, load its snapshot. If the backend
+is `auto`, the choice can change with the installed Rust extension.
+
+```python
+saved = windef.Settings.from_yaml(run_dir / "settings.yaml")
+repeat_dir = windef.piv(saved)
+```
+
+New files use ordinary YAML sequences. Older OpenPIV tuple tags are also
+accepted. Unknown settings are ignored, and empty documents use defaults.
 
 ## How to cite this work
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.593157.svg)](https://doi.org/10.5281/zenodo.593157)
