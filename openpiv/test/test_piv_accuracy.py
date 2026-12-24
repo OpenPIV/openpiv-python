@@ -187,3 +187,51 @@ def test_grid_origin_with_unused_edge_pixels():
     restored = windef.transform_coordinates(*transformed)
     for result, reference in zip(restored, original, strict=True):
         np.testing.assert_array_equal(result, reference)
+
+
+@pytest.mark.parametrize("backend", ["scipy", "auto"])
+@pytest.mark.parametrize("condition", ["sparse", "noise", "saturation"])
+def test_translation_under_adverse_imaging(backend, condition):
+    rng = np.random.default_rng(75)
+    density = 0.007 if condition == "sparse" else 0.08
+    a = (rng.random((192, 192)) < density).astype(float)
+    b = np.roll(a, (2, 3), axis=(0, 1))
+    if condition == "noise":
+        a += rng.normal(0, 0.2, size=a.shape)
+        b += rng.normal(0, 0.2, size=b.shape)
+    if condition == "saturation":
+        a = np.clip(a * 500, 0, 255).astype(np.uint8)
+        b = np.clip(b * 500, 0, 255).astype(np.uint8)
+    settings = windef.Settings(num_iterations=1, backend=backend)
+    _, _, u, v, flags = windef.PIVProcessor(settings).process(a, b)
+    assert np.percentile(np.hypot(u - 3, v + 2), 95) < 0.25
+    assert flags.mean() < 0.15
+
+
+@pytest.mark.parametrize("backend", ["scipy", "auto"])
+def test_large_translation_uses_extended_search(backend):
+    from openpiv import pyprocess
+
+    a = (np.random.default_rng(17).random((192, 192)) < 0.1).astype(float)
+    b = np.roll(a, 20, axis=1)
+    u, v, _ = pyprocess.extended_search_area_piv(
+        a, b, window_size=16, search_area_size=64, overlap=32, backend=backend
+    )
+    assert np.median(u) == pytest.approx(20, abs=0.1)
+    assert np.median(v) == pytest.approx(0, abs=0.1)
+
+
+@pytest.mark.parametrize("backend", ["scipy", "auto"])
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_nonfinite_samples_are_local_to_window(backend, value):
+    from openpiv import pyprocess
+
+    a = np.random.default_rng(5).random((96, 96))
+    b = np.roll(a, 2, axis=0)
+    a[0, 0] = value
+    with np.errstate(invalid="ignore"):
+        u, v, _ = pyprocess.extended_search_area_piv(
+            a, b, window_size=32, backend=backend
+        )
+    assert np.isnan(u[0, 0]) and np.isnan(v[0, 0])
+    np.testing.assert_allclose(v.ravel()[1:], 2, atol=0.1)
