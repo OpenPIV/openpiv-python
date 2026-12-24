@@ -64,9 +64,11 @@ def _(mo, outcome, reserved):
     return
 
 @app.cell
-def _(outcome, reserved):
-    if reserved is not None:
-        assert reserved == [], f"reserved directories leaked: {reserved}"
+def _(fail_mode, outcome, reserved):
+    if fail_mode.value == "metadata":
+        assert reserved == [], f"metadata failure must remove the reservation: {reserved}"
+    elif fail_mode.value == "snapshot":
+        assert len(reserved) == 1 and (reserved[0] / "run_metadata.yaml").exists(), "snapshot failure must preserve the non-empty results directory"
     assert outcome
     return
 

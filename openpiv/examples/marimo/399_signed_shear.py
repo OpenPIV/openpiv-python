@@ -29,33 +29,32 @@ def _(mo):
 @app.cell
 def _(mo):
     shear = mo.ui.slider(-0.08, 0.08, value=0.04, step=0.01, label="Shear coefficient (per px)")
-    mo.md(f"Shear `u = {shear.value} * y` (y upward). Check row alignment after `transform_coordinates`.")
+    mo.md(f"Shear `u = {shear.value} * y` (y upward): each image row is shifted by `-shear * (row - 96)` px in columns.")
     return shear
-
-
 
 @app.cell
 def _(np, shear, windef):
     _rng = np.random.default_rng(42)
     _a = _rng.integers(0, 256, (192, 192), dtype=np.uint8)
     a_img = _a
-    b_img = np.roll(_a, (1, 2), axis=(0, 1))
-    _s = windef.Settings(num_iterations=1, backend="scipy")
-    x, y, u, v, flags = windef.PIVProcessor(_s).process(a_img, b_img)
+    b_img = np.array([np.roll(_a[i], int(round(-float(shear.value) * (i - 96))), axis=0) for i in range(192)])
+    x, y, u, v, flags = windef.PIVProcessor(windef.Settings(num_iterations=1, backend="scipy")).process(a_img, b_img)
     return flags, u, x, y
-
-
 
 @app.cell
 def _(mo, np, flags, u, y):
-    mo.md(f"y is increasing upward (min {y.min():.1f}, max {y.max():.1f}); median `u={np.median(u):.2f} px`; flagged vectors: {int(np.sum(flags))}.")
+    _corr = np.corrcoef(y.ravel(), u.ravel())[0, 1]
+    mo.md(f"y is increasing upward (min {y.min():.1f}, max {y.max():.1f}); corr(y, u) = **{_corr:.3f}**; flagged vectors: {int(np.sum(flags))}.")
     return
 
 @app.cell
-def _(y):
+def _(np, shear, u, y):
+    _corr = np.corrcoef(y.ravel(), u.ravel())[0, 1]
     assert y.min() < y.max()
+    if float(shear.value) != 0:
+        assert np.sign(_corr) == np.sign(float(shear.value)), f"corr(y, u)={_corr} does not match shear sign"
+        assert abs(_corr) > 0.8
     return
-
 
 if __name__ == "__main__":
     app.run()

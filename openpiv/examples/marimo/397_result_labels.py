@@ -29,26 +29,31 @@ def _(mo):
 @app.cell
 def _(mo):
     label = mo.ui.text(value="run_001", label="Result label")
-    mo.md(f"Label `{label.value}` is validated through `save_folder_suffix` before any directory is reserved.")
+    mo.md(f"Validating the typed label plus known-good and known-bad labels through `save_folder_suffix`.")
     return label
 
 @app.cell
 def _(label, windef):
-    try:
-        windef.Settings(save_folder_suffix=str(label.value)).validate()
-        outcome = f"accepted: {label.value}"
-    except Exception as _e:
-        outcome = f"rejected: {_e}"
-    return outcome
+    _cases = {"run_001": True, "a/b": False, r"a\\b": False, ".": False, "..": False, "C:label": False}
+    _cases[str(label.value)] = None  # filled below
+    outcomes = {}
+    for _name in _cases:
+        try:
+            windef.Settings(save_folder_suffix=_name).validate()
+            outcomes[_name] = True
+        except ValueError:
+            outcomes[_name] = False
+    return outcomes
 
 @app.cell
-def _(mo, outcome):
-    mo.md(f"**{outcome}**")
+def _(mo, outcomes):
+    mo.md("\n".join(f"- `{_k}`: {'accepted' if _v else 'rejected'}" for _k, _v in outcomes.items()))
     return
 
 @app.cell
-def _(outcome):
-    assert outcome.startswith(("accepted:", "rejected:"))
+def _(outcomes):
+    assert outcomes["run_001"] is True
+    assert all(outcomes[_k] is False for _k in ("a/b", r"a\\b", ".", "..", "C:label"))
     return
 
 if __name__ == "__main__":

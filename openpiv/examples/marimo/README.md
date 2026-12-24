@@ -23,4 +23,9 @@ temporary directories only.
 | #404 | `404_replay_saved_yaml.py` | Mutate, then replay saved YAML |
 | #405 | `405_numpy_integer_geometry.py` | NumPy integer geometry after reload |
 
-Run: `marimo edit openpiv/examples/marimo/293_yaml_settings.py`
+Install marimo first (it is not a dependency of OpenPIV itself):
+
+```bash
+uv run --with marimo marimo edit openpiv/examples/marimo/293_yaml_settings.py
+# or: pip install marimo, then `marimo edit openpiv/examples/marimo/293_yaml_settings.py`
+```

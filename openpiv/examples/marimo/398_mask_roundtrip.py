@@ -32,8 +32,6 @@ def _(mo):
     mo.md(f"Static mask block of {extent.value}×{extent.value} px at [64:64+extent, 64:64+extent].")
     return extent
 
-
-
 @app.cell
 def _(extent, np, windef):
     import tempfile, pathlib
@@ -45,9 +43,7 @@ def _(extent, np, windef):
     _path = _tmp / "settings.yaml"
     _s.to_yaml(_path)
     reloaded = windef.Settings.from_yaml(_path)
-    return reloaded
-
-
+    return reloaded, _tmp
 
 @app.cell
 def _(mo, np, reloaded):
@@ -55,11 +51,20 @@ def _(mo, np, reloaded):
     return
 
 @app.cell
-def _(extent, np, reloaded):
+def _(extent, np, reloaded, windef, _tmp):
     assert int(np.sum(reloaded.static_mask)) == int(extent.value) ** 2
     assert reloaded.static_mask.dtype == bool
+    _yaml = _tmp / "symlink.yaml"
+    _yaml.write_text("static_mask: symlink.mask.npy")
+    np.save(_tmp / "target.npy", np.ones((4, 4), dtype=bool))
+    (_tmp / "symlink.mask.npy").symlink_to(_tmp / "target.npy")
+    try:
+        windef.Settings.from_yaml(_yaml)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("symlinked mask was not rejected")
     return
-
 
 if __name__ == "__main__":
     app.run()

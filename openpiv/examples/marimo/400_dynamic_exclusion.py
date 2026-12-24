@@ -50,22 +50,25 @@ def _(a_img, b_img, windef):
     _fa, _fb = _tmp / "a.png", _tmp / "b.png"
     imwrite(_fa, a_img)
     imwrite(_fb, b_img)
-    _s = windef.Settings(num_iterations=1, dynamic_masking_method="intensity")
-    _pa, _pb, _mask = windef.prepare_images(_fa, _fb, _s)
-    result = windef.PIVProcessor(_s).process(_pa, _pb, image_mask=_mask)
-    return result
+    _base = windef.Settings(dynamic_masking_method="intensity", backend="scipy")
+    _pa, _pb, _mask = windef.prepare_images(_fa, _fb, _base)
+    _one = _base.__class__(num_iterations=1, dynamic_masking_method="intensity", backend="scipy")
+    _two = _base.__class__(num_iterations=2, dynamic_masking_method="intensity", backend="scipy")
+    one_pass = windef.PIVProcessor(_one).process(_pa, _pb, image_mask=_mask)
+    two_pass = windef.PIVProcessor(_two).process(_pa, _pb, image_mask=_mask)
+    return one_pass, two_pass
 
 @app.cell
-def _(mo, np, result):
-    _x, _y, _u, _v, _f = result
-    mo.md(f"Grid {_u.shape}; flagged vectors: **{int(np.sum(_f))}**; masked (excluded) vectors: **{int(np.ma.count_masked(_u))}**.")
+def _(mo, np, one_pass, two_pass):
+    mo.md(f"1 pass: grid {one_pass[2].shape}, masked **{int(np.ma.count_masked(one_pass[2]))}**; 2 passes: grid {two_pass[2].shape}, masked **{int(np.ma.count_masked(two_pass[2]))}**.")
     return
 
 @app.cell
-def _(np, result):
-    _x, _y, _u, _v, _f = result
-    assert _f.shape == _u.shape
-    assert np.ma.count_masked(_u) > 0
+def _(np, one_pass, two_pass):
+    for _r in (one_pass, two_pass):
+        assert _r[4].shape == _r[2].shape
+        assert np.ma.count_masked(_r[2]) > 0
+    assert two_pass[2].shape != one_pass[2].shape
     return
 
 if __name__ == "__main__":

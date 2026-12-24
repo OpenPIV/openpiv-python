@@ -36,7 +36,7 @@ def _(mo):
 def _(dtype, np, windef):
     import tempfile, pathlib
     _dtype = {"int32": np.int32, "int64": np.int64, "uint16": np.uint16}[dtype.value]
-    _s = windef.Settings(windowsizes=(_dtype(32),), overlap=(_dtype(16),), num_iterations=1)
+    _s = windef.Settings(windowsizes=((_dtype(32), _dtype(24)),), overlap=((_dtype(16), _dtype(12)),), num_iterations=1)
     _path = pathlib.Path(tempfile.mkdtemp()) / "settings.yaml"
     _s.to_yaml(_path)
     reloaded = windef.Settings.from_yaml(_path)
@@ -51,6 +51,8 @@ def _(mo, reloaded):
 def _(np, reloaded):
     from openpiv.pyprocess import get_rect_coordinates
     x, y = get_rect_coordinates((192, 224), reloaded.windowsizes[0], reloaded.overlap[0])
+    assert reloaded.windowsizes == ((32, 24),) and reloaded.overlap == ((16, 12),)
+    assert all(type(v) is int for pair in reloaded.windowsizes for v in pair)
     assert len(x) == len(y) and len(x) > 0
     return
 

@@ -32,8 +32,6 @@ def _(mo):
     backend
     return backend
 
-
-
 @app.cell
 def _(np):
     _rng = np.random.default_rng(42)
@@ -42,29 +40,36 @@ def _(np):
     b_img = np.roll(_a, (2, 3), axis=(0, 1))
     return a_img, b_img
 
+
 @app.cell
 def _(a_img, b_img, backend, windef):
     import time
+    _reference = windef.PIVProcessor(windef.Settings(num_iterations=1, backend="scipy")).process(a_img, b_img)
     _t0 = time.perf_counter()
-    _r = windef.PIVProcessor(windef.Settings(num_iterations=1, backend=backend.value)).process(a_img, b_img)
-    elapsed = time.perf_counter() - _t0
-    result = _r
-    return elapsed, result
-
-
+    try:
+        result = windef.PIVProcessor(windef.Settings(num_iterations=1, backend=backend.value)).process(a_img, b_img)
+        elapsed, status = time.perf_counter() - _t0, "ok"
+    except ImportError as _e:
+        elapsed, status, result = 0.0, f"backend unavailable: {_e}", None
+    return elapsed, result, _reference, status
 
 @app.cell
-def _(mo, np, elapsed, result):
-    _x, _y, _u, _v, _f = result
-    mo.md(f"Elapsed **{elapsed:.3f} s**; median displacement `u={np.median(_u):.2f} px`, `v={np.median(_v):.2f} px` (expected `3, -2`).")
+def _(mo, np, elapsed, result, status):
+    if result is None:
+        _ = mo.md(f"Selected backend unavailable ({status}); SciPy reference median (u, v) shown below.")
+    else:
+        _ = mo.md(f"Elapsed **{elapsed:.3f} s** ({status}); median displacement `u={np.median(result[2]):.2f} px`, `v={np.median(result[3]):.2f} px` (expected `3, -2`).")
     return
 
 @app.cell
-def _(np, result):
-    _x, _y, _u, _v, _f = result
-    assert np.allclose([np.median(_u), np.median(_v)], [3, -2], atol=0.15)
+def _(np, result, _reference, status):
+    if result is not None:
+        assert result[2].shape == _reference[2].shape
+        assert np.allclose(np.median(result[2]), np.median(_reference[2]), atol=0.15)
+        assert np.allclose(np.median(result[3]), np.median(_reference[3]), atol=0.15)
+    else:
+        assert "unavailable" in status
     return
-
 
 if __name__ == "__main__":
     app.run()

@@ -29,10 +29,8 @@ def _(mo):
 @app.cell
 def _(mo):
     dt = mo.ui.slider(0.5, 4.0, value=2.0, step=0.5, label="dt")
-    mo.md(f"Save settings with `dt={dt.value}` to a YAML sidecar, reload, and compare.")
+    mo.md(f"Save settings with `dt={dt.value}` to a YAML sidecar, reload, and process the same pair with both.")
     return dt
-
-
 
 @app.cell
 def _(np):
@@ -42,29 +40,29 @@ def _(np):
     b_img = np.roll(_a, (2, 3), axis=(0, 1))
     return a_img, b_img
 
+
 @app.cell
-def _(dt, windef):
+def _(a_img, b_img, dt, windef):
     import tempfile, pathlib
-    _tmp = pathlib.Path(tempfile.mkdtemp())
     _s = windef.Settings(num_iterations=1, dt=float(dt.value))
-    _path = _tmp / "settings.yaml"
+    _before = windef.PIVProcessor(_s).process(a_img, b_img)
+    _path = pathlib.Path(tempfile.mkdtemp()) / "settings.yaml"
     _s.to_yaml(_path)
     reloaded = windef.Settings.from_yaml(_path)
-    return reloaded
-
-
+    _after = windef.PIVProcessor(reloaded).process(a_img, b_img)
+    return _after, _before, reloaded
 
 @app.cell
-def _(mo, reloaded):
-    mo.md(f"Reloaded `dt={reloaded.dt}`, `num_iterations={reloaded.num_iterations}` from the YAML file.")
+def _(mo, np, _after, _before, reloaded):
+    mo.md(f"Reloaded `dt={reloaded.dt}`; median (u, v) before **({np.median(_before[2]):.3f}, {np.median(_before[3]):.3f}) px**, after **({np.median(_after[2]):.3f}, {np.median(_after[3]):.3f}) px**.")
     return
 
 @app.cell
-def _(dt, reloaded):
-    assert reloaded.dt == float(dt.value)
-    assert reloaded.num_iterations == 1
+def _(dt, np, _after, _before, reloaded):
+    assert reloaded.dt == float(dt.value) and reloaded.num_iterations == 1
+    assert np.allclose(np.median(_before[2]), np.median(_after[2]), atol=1e-9)
+    assert np.allclose(np.median(_before[3]), np.median(_after[3]), atol=1e-9)
     return
-
 
 if __name__ == "__main__":
     app.run()

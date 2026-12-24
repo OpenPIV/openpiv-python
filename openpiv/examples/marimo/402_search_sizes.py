@@ -29,10 +29,8 @@ def _(mo):
 @app.cell
 def _(mo):
     search = mo.ui.slider(32, 64, value=48, step=16, label="search_area_size")
-    mo.md(f"Explicit `search_area_size={search.value}` vs the implicit default in `simple_piv`.")
+    mo.md(f"Explicit `search_area_size={search.value}` vs the implicit default (search = window) in `simple_piv`, rectangular window (32, 24).")
     return search
-
-
 
 @app.cell
 def _(np):
@@ -42,24 +40,25 @@ def _(np):
     b_img = np.roll(_a, (2, 3), axis=(0, 1))
     return a_img, b_img
 
+
 @app.cell
 def _(a_img, b_img, search):
     from openpiv import piv
-    x, y, u, v, s2n = piv.simple_piv(a_img, b_img, plot=False, search_area_size=int(search.value))
-    return u, v
-
-
+    _implicit = piv.simple_piv(a_img, b_img, window_size=(32, 24), overlap=(16, 12), plot=False)
+    _explicit = piv.simple_piv(a_img, b_img, window_size=(32, 24), overlap=(16, 12), search_area_size=int(search.value), plot=False)
+    return _explicit, _implicit
 
 @app.cell
-def _(mo, np, u, v):
-    mo.md(f"Median `u={np.median(u):.2f} px`, `v={np.median(v):.2f} px` (expected `3, -2`).")
+def _(mo, np, _explicit, _implicit):
+    mo.md(f"Implicit median (u, v) = **({np.median(_implicit[2]):.2f}, {np.median(_implicit[3]):.2f}) px**; explicit median = **({np.median(_explicit[2]):.2f}, {np.median(_explicit[3]):.2f}) px** (expected `3, -2`).")
     return
 
 @app.cell
-def _(np, u, v):
-    assert np.allclose([np.median(u), np.median(v)], [3, -2], atol=0.15)
+def _(np, _explicit, _implicit):
+    for _r in (_explicit, _implicit):
+        assert np.allclose([np.median(_r[2]), np.median(_r[3])], [3, -2], atol=0.15)
+    assert np.allclose(np.median(_explicit[2]), np.median(_implicit[2]), atol=0.15)
     return
-
 
 if __name__ == "__main__":
     app.run()
