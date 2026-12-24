@@ -1,5 +1,7 @@
 import os
 import pathlib
+import stat
+from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from importlib.resources import files
 
@@ -16,18 +18,46 @@ _SettingsLoader.add_constructor(
 )
 
 
-def _open_mask(path, mode):
-    """Only open a regular adjacent sidecar, without following a final symlink."""
-    if path.is_symlink() or path.resolve().parent != path.parent.resolve():
-        raise ValueError("static_mask must be an adjacent file, not a symlink.")
+@contextmanager
+def _snapshot_file(path, mode):
+    """Check the opened file before reading or truncating a batch snapshot."""
+    parent = path.parent.stat()
+    directory = None
+    flags = os.O_RDONLY if mode == "rb" else os.O_WRONLY | os.O_CREAT
+    flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    if path.is_symlink():
+        raise ValueError("Snapshot must not be a symlink.")
+    try:
+        if os.open in os.supports_dir_fd:
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            if not os.path.samestat(parent, os.fstat(directory)):
+                raise ValueError("Snapshot directory changed.")
+            fd = os.open(path.name, flags | os.O_NOFOLLOW, 0o666, dir_fd=directory)
+        else:
+            fd = os.open(path, flags, 0o666)
+    finally:
+        if directory is not None:
+            os.close(directory)
 
-    if path.exists() and not path.is_file():
-        raise ValueError("static_mask must be a regular NumPy file.")
+    # No O_TRUNC. Check identity on platforms without directory handles too.
+    with os.fdopen(fd, mode) as stream:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or not os.path.samestat(info, path.lstat())
+            or not os.path.samestat(parent, path.parent.stat())
+        ):
+            raise ValueError("Snapshot must be a regular file without links.")
+        if mode == "wb":
+            stream.truncate(0)
+        yield stream
 
-    def opener(name, flags):
-        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o666)
 
-    return open(path, mode, opener=opener)
+def _write_yaml(path, data):
+    encoded = yaml.safe_dump(data, sort_keys=False).encode("utf-8")
+    with _snapshot_file(path, "wb") as stream:
+        stream.write(encoded)
 
 
 def _native_geometry(value):
@@ -277,10 +307,10 @@ class PIVSettings:
 
         if self.static_mask is not None:
             mask_path = path.with_suffix(".mask.npy")
-            with _open_mask(mask_path, "wb") as stream:
+            with _snapshot_file(mask_path, "wb") as stream:
                 np.save(stream, self.static_mask, allow_pickle=False)
             data["static_mask"] = mask_path.name
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        _write_yaml(path, data)
 
     @classmethod
     def from_yaml(cls, path):
@@ -311,6 +341,6 @@ class PIVSettings:
                 or (pathlib.Path(mask).name != mask)
             ):
                 raise ValueError("static_mask must name an adjacent .npy file.")
-            with _open_mask(path.parent / mask, "rb") as stream:
+            with _snapshot_file(path.parent / mask, "rb") as stream:
                 kwargs["static_mask"] = np.load(stream, allow_pickle=False)
         return cls(**kwargs)

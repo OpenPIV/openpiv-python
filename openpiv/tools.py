@@ -726,19 +726,13 @@ class Multiprocesser:
                     cap = min(cap, max(1, int(prev_rayon)))
                 except ValueError:
                     pass
-            os.environ["RAYON_NUM_THREADS"] = str(cap)
-            try:
-                with multiprocessing.get_context(start_method).Pool(
-                    processes=n_cpus,
-                    initializer=_set_rayon_threads_in_worker,
-                    initargs=(str(cap),),
-                ) as pool:
-                    pool.map(func, image_pairs)
-            finally:
-                if prev_rayon is None:
-                    os.environ.pop("RAYON_NUM_THREADS", None)
-                else:
-                    os.environ["RAYON_NUM_THREADS"] = prev_rayon
+            # Changing the parent environment would race with other batch runs.
+            with multiprocessing.get_context(start_method).Pool(
+                processes=n_cpus,
+                initializer=_set_rayon_threads_in_worker,
+                initargs=(str(cap),),
+            ) as pool:
+                pool.map(func, image_pairs)
         else:
             for image_pair in image_pairs:
                 func(image_pair)

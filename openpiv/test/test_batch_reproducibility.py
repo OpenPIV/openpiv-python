@@ -1,7 +1,6 @@
 """Run isolation, setup failures, and portable YAML mask files."""
 
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -66,7 +65,7 @@ def test_invalid_backend_does_not_reserve_directory(tmp_path):
 
 @pytest.mark.parametrize("failure", ["snapshot", "metadata", "both"])
 def test_setup_failure_preserves_first_exception(tmp_path, monkeypatch, failure):
-    original = Path.write_text
+    original = windef.settings_io._write_yaml
 
     def simulate(path, *args, **kwargs):
         if path.name == "settings.yaml" and failure != "metadata":
@@ -77,7 +76,7 @@ def test_setup_failure_preserves_first_exception(tmp_path, monkeypatch, failure)
             raise OSError("metadata")
         return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_text", simulate)
+    monkeypatch.setattr(windef.settings_io, "_write_yaml", simulate)
     with pytest.raises(
         OSError, match="metadata" if failure == "metadata" else "snapshot"
     ) as exc:
@@ -158,3 +157,36 @@ def test_serial_parallel_replay(tmp_path):
     for i in range(2):
         name = f"field_A{i:04d}.txt"
         assert (first / name).read_bytes() == (second / name).read_bytes()
+
+
+@pytest.mark.parametrize("name", ["settings.yaml", "settings.mask.npy", "run_metadata.yaml"])
+def test_linked_output_is_never_truncated(tmp_path, monkeypatch, name):
+    original = tmp_path / "original"
+    original.write_bytes(b"unchanged")
+    (tmp_path / name).hardlink_to(original)
+    monkeypatch.setattr(windef, "_results_directory", lambda settings: tmp_path)
+    with pytest.raises(ValueError, match="link"):
+        windef.piv(windef.Settings(save_path=tmp_path, static_mask=np.ones((4, 4))))
+    assert original.read_bytes() == b"unchanged"
+
+
+def test_replaced_snapshot_directory_rejected(tmp_path, monkeypatch):
+    folder = tmp_path / "snapshot"
+    folder.mkdir()
+    path = folder / "settings.yaml"
+    original = windef.settings_io.os.open
+
+    def replace_folder(*args, **kwargs):
+        if folder.is_dir() and not (tmp_path / "moved").exists():
+            folder.rename(tmp_path / "moved")
+            folder.mkdir()
+            path.write_bytes(b"unchanged")
+        return original(*args, **kwargs)
+
+    os = windef.settings_io.os
+    if original in os.supports_dir_fd:
+        monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {replace_folder})
+    monkeypatch.setattr(os, "open", replace_folder)
+    with pytest.raises(ValueError, match="directory|regular"):
+        windef.Settings().to_yaml(path)
+    assert path.read_bytes() == b"unchanged"

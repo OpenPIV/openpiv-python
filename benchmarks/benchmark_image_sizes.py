@@ -7,7 +7,7 @@ single pass, including signal-to-noise, without reading images from disk.
 
 import argparse
 import statistics
-import subprocess
+import multiprocessing
 import sys
 import time
 from importlib.util import find_spec
@@ -47,34 +47,23 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", nargs="+", type=int, default=[512, 1024, 2048, 4096])
     parser.add_argument("--pairs", type=int, default=3)
-    parser.add_argument("--worker", choices=["scipy", "rust"], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.pairs < 1 or min(args.sizes) < 32:
         parser.error(
             "Use at least one pair and image dimensions of at least 32 pixels."
         )
-    if args.worker:
-        measure(args.sizes[0], args.worker, args.pairs)
-    else:
-        print(
-            "size,engine,pairs,median_seconds,vectors_per_second,peak_rss_MiB,rmse_px",
-            flush=True,
-        )
-        engines = ["scipy"]
-        if find_spec("openpiv_rust") is not None:
-            engines.append("rust")
-        for size in args.sizes:
-            for engine in engines:
-                subprocess.run(
-                    [
-                        sys.executable,
-                        __file__,
-                        "--worker",
-                        engine,
-                        "--sizes",
-                        str(size),
-                        "--pairs",
-                        str(args.pairs),
-                    ],
-                    check=True,
-                )
+    print(
+        "size,engine,pairs,median_seconds,vectors_per_second,peak_rss_MiB,rmse_px",
+        flush=True,
+    )
+    engines = ["scipy"]
+    if find_spec("openpiv_rust") is not None:
+        engines.append("rust")
+    context = multiprocessing.get_context("spawn")
+    for size in args.sizes:
+        for engine in engines:
+            worker = context.Process(target=measure, args=(size, engine, args.pairs))
+            worker.start()
+            worker.join()
+            if worker.exitcode:
+                raise SystemExit(worker.exitcode)

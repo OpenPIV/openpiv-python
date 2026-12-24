@@ -15,7 +15,6 @@ from typing import Optional
 
 import numpy as np
 import scipy.ndimage as scn
-import yaml
 from scipy.interpolate import RectBivariateSpline
 from skimage.util import invert
 
@@ -35,6 +34,7 @@ from openpiv.pyprocess import (
     get_field_shape,
     get_rect_coordinates,
 )
+from openpiv import settings as settings_io
 from openpiv.settings import PIVSettings
 from openpiv.tools import Multiprocesser, transform_coordinates
 
@@ -211,6 +211,9 @@ class PIVProcessor:
         else:
             flags = np.zeros_like(u, dtype=bool)
 
+        # Missing measurements remain invalid even when thresholds are disabled.
+        flags |= ~np.isfinite(u) | ~np.isfinite(v)
+
         if diagnostics is not None:
             diagnostics.validated(x, y, u, v)
 
@@ -376,7 +379,7 @@ def piv(settings: "PIVSettings") -> pathlib.Path:
 
     def write_status(status):
         metadata["status"] = status
-        metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False), encoding="utf-8")
+        settings_io._write_yaml(metadata_path, metadata)
 
     try:
         write_status("running")
@@ -686,6 +689,20 @@ def first_pass(frame_a, frame_b, settings):
     return x, y, u, v, s2n
 
 
+def _spline_samples(field):
+    """Extend the nearest measured velocity into gaps for deformation only."""
+    values = np.ma.getdata(field)
+    missing = np.ma.getmaskarray(field) | ~np.isfinite(values)
+    if not missing.any():
+        return values
+    if missing.all():
+        return np.zeros_like(values)
+    indices = scn.distance_transform_edt(
+        missing, return_distances=False, return_indices=True
+    )
+    return values[tuple(indices)]
+
+
 def multipass_img_deform(
     frame_a: np.ndarray,
     frame_b: np.ndarray,
@@ -748,6 +765,8 @@ def multipass_img_deform(
 
     image_mask : ndarray, optional
         Combined image exclusions for this pair. Defaults to the static mask.
+        Both input frames must already have excluded pixels zeroed, as returned
+        by prepare_images. This function samples exclusions on the new grid.
 
     show_plots : bool, optional
         Override settings.show_all_plots for this pass.
@@ -821,10 +840,10 @@ def multipass_img_deform(
     # interpolating the displacements from the old grid onto the new grid
     # y befor x because of numpy works row major
     u_pre = _rect_bivariate_spline(
-        y_old, x_old, np.ma.filled(u_old, 0.0), y_int, x_int, 3, 3, backend
+        y_old, x_old, _spline_samples(u_old), y_int, x_int, 3, 3, backend
     )
     v_pre = _rect_bivariate_spline(
-        y_old, x_old, np.ma.filled(v_old, 0.0), y_int, x_int, 3, 3, backend
+        y_old, x_old, _spline_samples(v_old), y_int, x_int, 3, 3, backend
     )
 
     if show_plots is None:
@@ -940,6 +959,7 @@ def multipass_img_deform(
     # validate in the multi-pass by default
     flags = validation.typical_validation(u, v, s2n, settings, show_plots=show_plots)
 
+    flags |= ~np.isfinite(u) | ~np.isfinite(v)
     usable = ~grid_mask
     n_usable = np.count_nonzero(usable)
     n_invalid = np.count_nonzero(np.asarray(flags, dtype=bool) & usable)

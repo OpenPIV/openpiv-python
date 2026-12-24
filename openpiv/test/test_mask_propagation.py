@@ -185,3 +185,93 @@ def test_integer_flags_replace_only_marked_vectors(dtype):
     for component, scale in zip(result, (1, -1, 2)):
         np.testing.assert_allclose(component, scale * original)
     assert data[2, 2] == 99
+
+
+@pytest.mark.parametrize("validate", [True, False])
+def test_blank_processor_flags_missing_measurements(validate):
+    blank = np.zeros((192, 192), dtype=np.uint8)
+    settings = windef.Settings(
+        num_iterations=1, use_vectorized=True, validation_first_pass=validate,
+        sig2noise_validate=False, replace_vectors=False, smoothn=False,
+    )
+    _, _, _, _, flags = windef.PIVProcessor(settings).process(blank, blank)
+    assert flags.all()
+
+
+def test_mask_hole_preserves_uniform_predictor(pair, monkeypatch):
+    settings = windef.Settings(num_iterations=2, sig2noise_validate=False)
+    x, y = windef.get_rect_coordinates(pair[0].shape, 64, 32)
+    mask = np.zeros_like(pair[0], bool)
+    mask[80:112, 80:112] = True
+    old = np.ma.array(np.full_like(x, 3.0), mask=mask[32::32, 32::32])
+    old.data[old.mask] = 999
+
+    def zero_residual(a, b, **kwargs):
+        assert not a.any() and not b.any()
+        return np.zeros((11, 11)), np.zeros((11, 11)), np.ones((11, 11))
+
+    monkeypatch.setattr(windef, "extended_search_area_piv", zero_residual)
+    blank = np.zeros_like(pair[0])
+    _, _, u, v, grid, _ = windef.multipass_img_deform(
+        blank, blank, 1, x, y, old, -old, settings, image_mask=mask
+    )
+    np.testing.assert_allclose(u.data[~grid], 3)
+    np.testing.assert_allclose(v.data[~grid], -3)
+
+
+def test_spline_samples_nearest_extension_and_edges():
+    field = np.ma.array(
+        np.array([[1.0, 2.0, 3.0], [4.0, 999.0, 6.0], [7.0, 8.0, 9.0]]),
+        mask=[[False, False, False], [False, True, False], [False, False, False]],
+    )
+    out = windef._spline_samples(field)
+    assert out[1, 1] in (2.0, 4.0, 6.0, 8.0)  # nearest valid, not 0.0 or 999.0
+    assert out[0, 1] == 2.0 and out[2, 2] == 9.0
+    unmasked = np.ma.array(np.arange(6.0).reshape(2, 3))
+    np.testing.assert_array_equal(windef._spline_samples(unmasked), np.arange(6.0).reshape(2, 3))
+    all_masked = np.ma.array(np.ones((2, 2)), mask=np.ones((2, 2), bool))
+    np.testing.assert_array_equal(windef._spline_samples(all_masked), np.zeros((2, 2)))
+    nonfinite = np.ma.array(np.array([[1.0, np.nan], [3.0, 4.0]]))
+    assert windef._spline_samples(nonfinite)[0, 1] in (1.0, 3.0, 4.0)
+
+
+def test_snapshot_file_rejects_symlink(tmp_path):
+    target = tmp_path / "target.yaml"
+    target.write_text("unchanged")
+    link = tmp_path / "settings.yaml"
+    link.symlink_to(target)
+    from openpiv import settings as settings_io
+    with pytest.raises(ValueError, match="symlink"):
+        with settings_io._snapshot_file(link, "wb") as stream:
+            stream.write(b"bad")
+    assert target.read_text() == "unchanged"
+
+
+def test_mask_hole_shear_predictor_stays_in_valid_range(pair, monkeypatch):
+    # A shear (u varying with y) across an irregular hole must not be
+    # dragged toward zero by masked samples filled with 0.0.
+    settings = windef.Settings(num_iterations=2, sig2noise_validate=False)
+    x, y = windef.get_rect_coordinates(pair[0].shape, 64, 32)
+    mask = np.zeros_like(pair[0], bool)
+    mask[80:112, 80:112] = True
+    mask[88:96, 72:120] = True  # irregular protrusion
+    valid_u = 0.05 * y  # 0 .. ~9.6 px, varies with row
+    old = np.ma.array(valid_u, mask=mask[32::32, 32::32])
+    old.data[old.mask] = 999.0
+
+    def zero_residual(a, b, **kwargs):
+        assert not a.any() and not b.any()
+        return np.zeros((11, 11)), np.zeros((11, 11)), np.ones((11, 11))
+
+    monkeypatch.setattr(windef, "extended_search_area_piv", zero_residual)
+    blank = np.zeros_like(pair[0])
+    _, _, u, _, grid, _ = windef.multipass_img_deform(
+        blank, blank, 1, x, y, old, np.zeros_like(old), settings, image_mask=mask
+    )
+    usable = u.data[~grid]
+    assert usable.min() >= valid_u.min() - 1e-6
+    assert usable.max() <= valid_u.max() + 1e-6
+    # Rows well below the hole must keep a clearly positive predictor.
+    row_mask = np.zeros_like(grid)
+    row_mask[4:, :] = True
+    assert u.data[~grid & row_mask].min() >= 3.9
