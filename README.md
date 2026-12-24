@@ -179,6 +179,30 @@ an existing field without displaying it, use `show=False` with
 `tools.display_vector_field()` or `tools.display_vector_field_from_arrays()`
 and save or close the returned figure yourself.
 
+To include the dynamic mask from a prepared image pair, pass all three
+outputs to the processor.
+
+```python
+a, b, image_mask = windef.prepare_images(
+    settings.filepath_images / settings.frame_pattern_a,
+    settings.filepath_images / settings.frame_pattern_b,
+    settings,
+)
+x, y, u, v, flags = processor.process(a, b, image_mask=image_mask)
+```
+
+A true mask pixel excludes the corresponding window center before validation
+and filtering on every pass. The pair mask combines with the static mask
+without changing the settings. With a mask, `u` and `v` are NumPy masked
+arrays. Use `np.ma.getmaskarray(u)` for exclusions and `flags` for outliers.
+For an ROI, supply the pair mask in cropped image coordinates. The static
+mask may cover the original image or the cropped ROI.
+
+Parallel Rust batches use fresh worker processes so a previous serial run
+can safely initialize the Rust thread pool. In scripts, put calls to
+`windef.piv(settings)` with `n_cpus > 1` inside an `if __name__ == "__main__":`
+guard. Use one worker for interactive sessions without an importable script.
+
 The `piv.simple_piv` and `piv.process_pair` shortcuts remain available for
 single-pass analysis with an optional extended search area. They return
 signal-to-noise values and invalid-vector flags, respectively, as their

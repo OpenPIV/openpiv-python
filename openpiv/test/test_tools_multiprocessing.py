@@ -229,3 +229,21 @@ def test_multiprocesser_caps_and_restores_rayon_threads(tmp_path, monkeypatch):
     assert os.environ.get("RAYON_NUM_THREADS") == "1"
     for i in range(2):
         assert (tmp_path / f"rayon_{i}.txt").read_text(encoding="utf-8") == "1"
+
+
+def test_worker_limit_never_changes_parent_environment(tmp_path, monkeypatch):
+    import multiprocessing
+
+    (tmp_path / "a.tif").touch()
+    (tmp_path / "b.tif").touch()
+    task = Multiprocesser(tmp_path, "a.tif", "b.tif")
+    monkeypatch.delenv("RAYON_NUM_THREADS", raising=False)
+    original = multiprocessing.get_context
+
+    def inspect(method):
+        assert "RAYON_NUM_THREADS" not in os.environ
+        return original(method)
+
+    monkeypatch.setattr(multiprocessing, "get_context", inspect)
+    task.run(_record_rayon_worker, n_cpus=2)
+    assert (tmp_path / "rayon_0.txt").read_text().isdigit()

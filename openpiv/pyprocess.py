@@ -421,12 +421,12 @@ def find_subpixel_peak_position(corr, subpixel_method="gaussian", backend="auto"
        (peak1_j == 0) | (peak1_j == corr.shape[1]-1)):
         return subp_peak_position
     else:
-        corr += eps  # prevents log(0) = nan if "gaussian" is used (notebook)
-        c = corr[peak1_i, peak1_j]
-        cl = corr[peak1_i - 1, peak1_j]
-        cr = corr[peak1_i + 1, peak1_j]
-        cd = corr[peak1_i, peak1_j - 1]
-        cu = corr[peak1_i, peak1_j + 1]
+        # Keep the correlation map intact for subsequent signal-to-noise estimates.
+        c = corr[peak1_i, peak1_j] + eps
+        cl = corr[peak1_i - 1, peak1_j] + eps
+        cr = corr[peak1_i + 1, peak1_j] + eps
+        cd = corr[peak1_i, peak1_j - 1] + eps
+        cu = corr[peak1_i, peak1_j + 1] + eps
 
         # gaussian fit
         if np.logical_and(np.any(np.array([c, cl, cr, cd, cu]) < 0),
@@ -783,6 +783,9 @@ def fft_correlate_images(
         kwargs = {"workers": workers} if workers is not None else {}
         f2a = conj(rfft2(image_a, axes=(-2, -1), **kwargs))
         f2b = rfft2(image_b, axes=(-2, -1), **kwargs)
+        # The half spectrum alone cannot distinguish odd and even widths.
+        if image_a.shape[-1] % 2:
+            kwargs["s"] = image_a.shape[-2:]
         corr = fftshift(irfft2(f2a * f2b, axes=(-2, -1), **kwargs).real, axes=(-2, -1))
     else:
         print(f"correlation method {correlation_method } is not implemented")
@@ -1280,8 +1283,9 @@ def vectorized_correlation_to_displacements(corr: np.ndarray,
 
     # no noisy `print`; invalid windows are returned as NaN and handled
     # downstream by `filters.replace_outliers`. (count available via `invalid`)
-    if len(invalid) >= corr.shape[0]: # in case something goes horribly wrong
-        return np.zeros((np.size(corr, 0), 2))*np.nan
+    if len(invalid) == corr.shape[0]:
+        shape = (corr.shape[0],) if n_rows is None or n_cols is None else (n_rows, n_cols)
+        return np.full(shape, np.nan), np.full(shape, np.nan)
     
     #points
     c = corr[ind, peaks1_i, peaks1_j]

@@ -95,7 +95,7 @@ def replace_nans(array, max_iter, tol, kernel_size=2, method="disk"):
     # NaN-pad once by kernel_size so out-of-bounds neighbours are excluded
     # from both the weighted sum and its normalization, and update in-place.
     padded = np.pad(
-        np.asarray(filled), kernel_size, mode="constant", constant_values=np.nan
+        np.ma.filled(filled, np.nan), kernel_size, mode="constant", constant_values=np.nan
     )
     padded_nan_idx = tuple((nan_indices + kernel_size).T)
 

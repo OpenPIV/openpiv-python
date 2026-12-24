@@ -26,6 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 def _single_pass(frame_a, frame_b, window_size, overlap, search_area_size, dt, backend):
     """Compute the shared image-coordinate field before shortcut-specific filtering."""
+    if search_area_size is None:
+        search_area_size = window_size
     if not np.isfinite(dt) or dt == 0:
         raise ValueError("dt must be finite and nonzero.")
     u, v, s2n = pyprocess.extended_search_area_piv(
