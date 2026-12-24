@@ -90,21 +90,27 @@ def prepare_images(
             ax.set_title("Masked frames")
             ax.imshow(np.c_[frame_a, frame_b])
 
-    if settings.dynamic_masking_method in ("edge", "intensity"):
+    method = settings.dynamic_masking_method
+    if method == "edge":
+        method = "edges"
+    if method in ("edges", "intensity", "combined"):
         frame_a, mask_a = preprocess.dynamic_masking(
             frame_a,
-            method=settings.dynamic_masking_method,
+            method=method,
             filter_size=settings.dynamic_masking_filter_size,
             threshold=settings.dynamic_masking_threshold,
         )
         frame_b, mask_b = preprocess.dynamic_masking(
             frame_b,
-            method=settings.dynamic_masking_method,
+            method=method,
             filter_size=settings.dynamic_masking_filter_size,
             threshold=settings.dynamic_masking_threshold,
         )
 
-        image_mask = np.logical_and(mask_a, mask_b)
+        dynamic_mask = np.logical_and(mask_a, mask_b)
+        image_mask = (
+            dynamic_mask if image_mask is None else np.logical_or(image_mask, dynamic_mask)
+        )
 
         if settings.show_all_plots:
             _, ax = plt.subplots(2, 2)
@@ -1027,20 +1033,11 @@ def simple_multipass(
     frame_b: np.ndarray,
     settings: Optional["PIVSettings"] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """_summary_
-
-    Args:
-        frame_a (np.ndarray): frame A image as an array
-        frame_b (np.ndarray): frame B,
-        settings (Optional[&quot;PIVSettings&quot;], optional): _description_. Defaults to None.
-
-    Returns:
-        Tuple: _description_
-    """
+    """Compute pixel displacements and validation flags on a multi-pass grid."""
     if settings is None:
-        settings = PIVSettings()
-        settings.windowsizes = (64, 32)
-        settings.overlap = (32, 16)
+        settings = PIVSettings(windowsizes=(64, 32), overlap=(32, 16), num_iterations=2)
+    else:
+        settings.validate()
 
     x, y, u, v, s2n = first_pass(frame_a, frame_b, settings)
 

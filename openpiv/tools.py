@@ -201,9 +201,9 @@ def display_vector_field_from_arrays(
         ymax = np.amax(y) + window_size / (2 * scaling_factor)
         ax.imshow(im, cmap="Greys_r", extent=[0.0, xmax, 0.0, ymax])
 
-    # first mask whatever has to be masked
-    u[mask.astype(bool)] = 0.
-    v[mask.astype(bool)] = 0.
+    # Plot masked vectors without changing the caller's velocity data.
+    u = np.ma.where(mask, 0, u)
+    v = np.ma.where(mask, 0, v)
 
     # now mark the valid/invalid vectors
     invalid = flags > 0  # mask.astype("bool")

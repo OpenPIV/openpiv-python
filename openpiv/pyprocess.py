@@ -121,47 +121,7 @@ def get_coordinates(
 
     """
 
-    # get shape of the resulting flow field as a 2 component array 
-    field_shape = get_field_shape(image_size,
-                                  (search_area_size, search_area_size),
-                                  (overlap, overlap)
-                                  )
-
-    # compute grid coordinates of the search area window centers
-    # note the field_shape[1] (columns) for x
-    x = (
-        np.arange(field_shape[1]) * (search_area_size - overlap)
-        + (search_area_size) / 2.0
-    )
-    # note the rows in field_shape[0]
-    y = (
-        np.arange(field_shape[0]) * (search_area_size - overlap)
-        + (search_area_size) / 2.0
-    )
-
-    # moving coordinates further to the center, so that the points at the
-    # extreme left/right or top/bottom
-    # have the same distance to the window edges. For simplicity only integer
-    # movements are allowed.
-    if center_on_field is True:
-        x += (
-            image_size[1]
-            - 1
-            - ((field_shape[1] - 1) * (search_area_size - overlap) +
-                (search_area_size - 1))
-        ) // 2
-        y += (
-            image_size[0] - 1
-            - ((field_shape[0] - 1) * (search_area_size - overlap) +
-               (search_area_size - 1))
-        ) // 2
-
-        # the origin 0,0 is at top left
-        # the units are pixels
-
-    X, Y = np.meshgrid(x,y)
-
-    return (X, Y)
+    return get_rect_coordinates(image_size, search_area_size, overlap, center_on_field)
 
 
 def get_rect_coordinates(
@@ -178,14 +138,14 @@ def get_rect_coordinates(
     if isinstance(overlap, int):
         overlap = (overlap, overlap)
 
-    # @alexlib why the center_on_field is False? 
-    # todo: test True as well 
-    _, y = get_coordinates(image_size, window_size[0], overlap[0], center_on_field=center_on_field)
-    x, _ = get_coordinates(image_size, window_size[1], overlap[1], center_on_field=center_on_field)
-
-    X,Y = np.meshgrid(x[0,:], y[:,0])
-    
-    return (X, Y)
+    shape = get_field_shape(image_size, window_size, overlap)
+    centers = []
+    for length, size, shared, count in zip(image_size, window_size, overlap, shape):
+        stride = size - shared
+        offset = (length - size - (count - 1) * stride) // 2 if center_on_field else 0
+        centers.append(np.arange(count) * stride + size / 2.0 + offset)
+    y, x = centers
+    return np.meshgrid(x, y)
 
 
 def sliding_window_array(
@@ -1162,7 +1122,9 @@ def extended_search_area_piv(
     if search_area_size[0] < window_size[0] or search_area_size[1] < window_size[1]:
         raise ValueError("Search size cannot be smaller than the window_size")
 
-    if (window_size[1] > frame_a.shape[0]) or (window_size[0] > frame_a.shape[1]):
+    if frame_a.shape != frame_b.shape:
+        raise ValueError("Both frames must have the same shape.")
+    if any(size > length for size, length in zip(search_area_size, frame_a.shape)):
         raise ValueError("window size cannot be larger than the image")
 
     if backend not in ("auto", "rust", "scipy", "python"):

@@ -60,9 +60,8 @@ class PIVSettings:
     # average mask is applied to both A, B, but it's varying
     # for the frames sequence
     #: None for no masking
-    #: 'edges' for edges masking,
-    #: 'intensity' for intensity masking
-    dynamic_masking_method: str | None = None  # ['edge','intensity']
+    #: 'edges', 'intensity', or 'combined' for dynamic masking
+    dynamic_masking_method: str | None = None
     dynamic_masking_threshold: float = 0.005
     dynamic_masking_filter_size: int = 7
 
@@ -223,7 +222,9 @@ class PIVSettings:
         if type(self.num_iterations) is not int or not (
             1 <= self.num_iterations <= len(self.windowsizes)
         ):
-            raise ValueError("num_iterations must be between 1 and len(windowsizes).")
+            raise ValueError(
+                "num_iterations out of range: must be between 1 and len(windowsizes)."
+            )
 
     def to_yaml(self, path):
         """Save validated settings and an optional adjacent NumPy mask."""
