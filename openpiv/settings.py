@@ -3,6 +3,34 @@ from dataclasses import dataclass, fields
 from importlib.resources import files
 
 import numpy as np
+import yaml
+
+
+class _SettingsLoader(yaml.SafeLoader):
+    """Also read tuple tags written by older OpenPIV versions."""
+
+
+_SettingsLoader.add_constructor(
+    "tag:yaml.org,2002:python/tuple", _SettingsLoader.construct_sequence
+)
+
+
+def _axes(value, name):
+    if type(value) is int:
+        return (value, value)
+    if (
+        isinstance(value, (tuple, list))
+        and len(value) == 2
+        and all(type(axis) is int for axis in value)
+    ):
+        return value
+    raise ValueError(f"{name} must be an integer or a pair of integers.")
+
+
+def _as_tuple(value):
+    if isinstance(value, list):
+        return tuple(_as_tuple(item) for item in value)
+    return value
 
 
 @dataclass
@@ -43,16 +71,18 @@ class PIVSettings:
 
     # "Processing Parameters"
     backend: str = "auto"  # Backend for PIV processing: 'auto', 'scipy', or 'rust'
-    precision: str = "f64"  # fused Rust correlation precision: 'f64' or 'f32' (f32 circular only)
+    precision: str = (
+        "f64"  # fused Rust correlation precision: 'f64' or 'f32' (f32 circular only)
+    )
     correlation_method: str = "circular"  # ['circular', 'linear']
     normalized_correlation: bool = False
 
     # add the interroagtion window size for each pass.
     # For the moment, it should be a power of 2
-    windowsizes: tuple[int, ...] = (64, 32, 16)
+    windowsizes: tuple[int | tuple[int, int], ...] = (64, 32, 16)
 
     # The overlap of the interroagtion window for each pass.
-    overlap: tuple[int, ...] = (32, 16, 8)  # This is 50% overlap
+    overlap: tuple[int | tuple[int, int], ...] = (32, 16, 8)  # This is 50% overlap
 
     # Has to be a value with base two. In general window size/2 is a good
     # choice.
@@ -155,54 +185,95 @@ class PIVSettings:
     fmt: str = "%.4e"
 
     def __post_init__(self):
+        self.validate()
+
+    def validate(self):
+        """Check pass geometry and physical scales, including after edits."""
+        for name in ("dt", "scaling_factor"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float, np.integer, np.floating))
+                or not np.isfinite(value)
+                or value == 0
+            ):
+                raise ValueError(f"{name} must be finite and nonzero.")
+        if not isinstance(self.windowsizes, (tuple, list)) or not isinstance(
+            self.overlap, (tuple, list)
+        ):
+            raise ValueError("windowsizes and overlap must be sequences.")
         if len(self.overlap) != len(self.windowsizes):
             raise ValueError(
                 f"overlap has {len(self.overlap)} entries but windowsizes has "
                 f"{len(self.windowsizes)}; one overlap value is required per pass."
             )
         for i, (window, overlap) in enumerate(zip(self.windowsizes, self.overlap)):
-            if overlap >= window:
+            sizes = _axes(window, f"windowsizes[{i}]")
+            offsets = _axes(overlap, f"overlap[{i}]")
+            if min(sizes) <= 0:
+                raise ValueError(f"windowsizes[{i}] must be positive.")
+            if min(offsets) < 0:
+                raise ValueError(f"overlap[{i}] must be nonnegative.")
+            if any(o >= w for o, w in zip(offsets, sizes)):
                 raise ValueError(
                     f"overlap[{i}]={overlap} must be smaller than "
                     f"windowsizes[{i}]={window}."
                 )
 
+        if type(self.num_iterations) is not int or not (
+            1 <= self.num_iterations <= len(self.windowsizes)
+        ):
+            raise ValueError("num_iterations must be between 1 and len(windowsizes).")
+
     def to_yaml(self, path):
-        """Save settings to a YAML file."""
-        import pathlib
-
-        import yaml
-
+        """Save validated settings and an optional adjacent NumPy mask."""
+        self.validate()
+        path = pathlib.Path(path)
         data = {}
-        for key, value in vars(self).items():
+        for field in fields(self):
+            if not field.init:
+                continue
+            value = getattr(self, field.name)
             if isinstance(value, pathlib.Path):
-                data[key] = str(value)
-            else:
-                data[key] = value
-        with open(path, "w") as f:
-            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+                value = str(value)
+            elif isinstance(value, np.generic):
+                value = value.item()
+            data[field.name] = value
+
+        if self.static_mask is not None:
+            mask_path = path.with_suffix(".mask.npy")
+            np.save(mask_path, self.static_mask, allow_pickle=False)
+            data["static_mask"] = mask_path.name
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
     @classmethod
     def from_yaml(cls, path):
-        """Load a YAML mapping with the same validation as direct construction.
+        """Load settings, resolving a mask filename beside the YAML file.
 
         Missing settings use their defaults. Unknown keys are ignored.
         """
-        import yaml
-
-        with open(path) as f:
-            data = yaml.load(f, Loader=yaml.FullLoader)
+        path = pathlib.Path(path)
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_SettingsLoader)
         if data is None:
             return cls()
         if not isinstance(data, dict):
             raise ValueError("PIV settings YAML must contain a mapping.")
 
         kwargs = {
-            field.name: data[field.name]
+            field.name: _as_tuple(data[field.name])
             for field in fields(cls)
             if field.init and field.name in data
         }
         for key in ("filepath_images", "save_path"):
             if isinstance(kwargs.get(key), str):
                 kwargs[key] = pathlib.Path(kwargs[key])
+        mask = kwargs.get("static_mask")
+        if mask is not None:
+            if (
+                not isinstance(mask, str)
+                or not mask.endswith(".npy")
+                or (pathlib.Path(mask).name != mask)
+            ):
+                raise ValueError("static_mask must name an adjacent .npy file.")
+            kwargs["static_mask"] = np.load(path.parent / mask, allow_pickle=False)
         return cls(**kwargs)

@@ -6,15 +6,20 @@ Created on Fri Oct  4 14:04:04 2019
 """
 
 import pathlib
+import platform
+from dataclasses import replace
+from datetime import datetime, timezone
+from itertools import count
 from typing import Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
 import scipy.ndimage as scn
+import yaml
 from scipy.interpolate import RectBivariateSpline
 from skimage.util import invert
 
-from openpiv import filters, preprocess, scaling, smoothn, tools, validation
+from openpiv import __version__, filters, preprocess, pyprocess, scaling, smoothn, tools, validation
 from openpiv.pyprocess import (
     extended_search_area_piv,
     get_field_shape,
@@ -332,24 +337,71 @@ class _PIVWorker:
         return process_image_pair(args, self.settings, self.save_path)
 
 
-def piv(settings: "PIVSettings"):
-    """The main entry point in which batch PIV evaluation is performed."""
-    # if the settings.save_path is a string convert it to Path
-    settings.filepath_images = pathlib.Path(settings.filepath_images)
-    settings.save_path = pathlib.Path(settings.save_path)
-    save_path_string = f"OpenPIV_results_{settings.windowsizes[settings.num_iterations - 1]}_{settings.save_folder_suffix}"
-    save_path = settings.save_path / save_path_string
-    if not save_path.exists():
-        save_path.mkdir(parents=True, exist_ok=True)
+def _results_directory(settings):
+    """Reserve a fresh directory even when concurrent batches share a suffix."""
+    window = settings.windowsizes[settings.num_iterations - 1]
+    base = settings.save_path / f"OpenPIV_results_{window}_{settings.save_folder_suffix}"
+    for number in count(1):
+        path = base if number == 1 else base.with_name(f"{base.name}_{number}")
+        try:
+            path.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return path
 
+
+def _run_metadata(settings):
+    # The FFT backend can differ from the backend used for other processing.
+    rust = (
+        settings.backend == "rust"
+        or (settings.backend == "auto" and pyprocess.HAS_RUST)
+        or settings.correlation_method in ("rust", "circular_rust")
+    )
+    fused_f32 = (
+        rust and not settings.use_vectorized
+        and settings.correlation_method == "circular"
+        and settings.precision in ("f32", "float32")
+    )
+    return {
+        "openpiv_version": __version__,
+        "python_version": platform.python_version(),
+        "execution_timestamp": datetime.now(timezone.utc).isoformat(),
+        "backend_requested": settings.backend,
+        "backend_used": "rust" if rust else "scipy",
+        "precision_requested": settings.precision,
+        "fft_precision": ("f32" if fused_f32 else "f64") if rust else "input-dependent",
+    }
+
+
+def piv(settings: "PIVSettings") -> pathlib.Path:
+    """Run a batch and return its unique results directory with settings and metadata."""
+    # A validated snapshot also makes relative input paths reusable from another cwd.
+    settings = replace(
+        settings,
+        filepath_images=pathlib.Path(settings.filepath_images).absolute(),
+        save_path=pathlib.Path(settings.save_path).absolute(),
+    )
     task = Multiprocesser(
         data_dir=settings.filepath_images,
         pattern_a=settings.frame_pattern_a,
         pattern_b=settings.frame_pattern_b,
     )
-    n_cpus = getattr(settings, "n_cpus", 1)
-    worker = _PIVWorker(settings, save_path)
-    task.run(func=worker, n_cpus=n_cpus)
+    save_path = _results_directory(settings)
+    settings.to_yaml(save_path / "settings.yaml")
+    metadata = _run_metadata(settings)
+    metadata_path = save_path / "run_metadata.yaml"
+    metadata["status"] = "running"
+    metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False), encoding="utf-8")
+    try:
+        task.run(func=_PIVWorker(settings, save_path), n_cpus=settings.n_cpus)
+    except BaseException:
+        metadata["status"] = "failed"
+        raise
+    else:
+        metadata["status"] = "completed"
+    finally:
+        metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False), encoding="utf-8")
+    return save_path
 
 
 def _rect_bivariate_spline(

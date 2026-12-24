@@ -210,6 +210,7 @@ from openpiv import windef
 # 1. Create settings in Python
 settings = windef.Settings()
 settings.filepath_images = "./images"
+settings.save_path = "./results"
 settings.frame_pattern_a = "frame_a_*.tif"
 settings.frame_pattern_b = "frame_b_*.tif"
 settings.windowsizes = (64, 32, 16)
@@ -222,10 +223,39 @@ settings.to_yaml("my_settings.yaml")
 settings = windef.Settings.from_yaml("my_settings.yaml")
 
 # Run PIV
-windef.piv(settings)
+run_dir = windef.piv(settings)
+print(run_dir)
 ```
 
-Without YAML, just instantiate and modify `windef.Settings()` directly, as shown above.
+You can also pass Python settings directly to `windef.piv()`. Each batch
+validates the settings again, including edits made after construction.
+Set `num_iterations` to the number of passes to run. It defaults to 3 and
+cannot exceed the number of window sizes. Provide one overlap per window.
+For rectangular windows, both axes must have a nonnegative overlap smaller
+than the corresponding window dimension.
+
+The first batch creates `OpenPIV_results_16_test1` in this example. If that
+directory exists, the next batch creates a sibling ending in `_2`, then
+`_3`, and so on. Use the returned path to find the current vector files.
+
+- `settings.yaml` records all settings, including defaults and absolute input
+  and output directories. Update those paths if you move the images.
+- `settings.mask.npy` stores the optional static mask. Keep it beside the YAML
+  file when copying the configuration.
+- `run_metadata.yaml` records the UTC start time, OpenPIV and Python versions,
+  batch status and the FFT backend and precision. SciPy precision depends on
+  the input dtype. Other processing steps can use different backends.
+
+To repeat a run with the same input files, load its snapshot. If the backend
+is `auto`, the choice can change with the installed Rust extension.
+
+```python
+saved = windef.Settings.from_yaml(run_dir / "settings.yaml")
+repeat_dir = windef.piv(saved)
+```
+
+New files use ordinary YAML sequences. Older OpenPIV tuple tags are also
+accepted. Unknown settings are ignored, and empty documents use defaults.
 
 ## How to cite this work
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.593157.svg)](https://doi.org/10.5281/zenodo.593157)
