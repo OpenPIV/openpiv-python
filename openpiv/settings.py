@@ -1,3 +1,4 @@
+import os
 import pathlib
 from dataclasses import dataclass, fields
 from importlib.resources import files
@@ -13,6 +14,20 @@ class _SettingsLoader(yaml.SafeLoader):
 _SettingsLoader.add_constructor(
     "tag:yaml.org,2002:python/tuple", _SettingsLoader.construct_sequence
 )
+
+
+def _open_mask(path, mode):
+    """Only open a regular adjacent sidecar, without following a final symlink."""
+    if path.is_symlink() or path.resolve().parent != path.parent.resolve():
+        raise ValueError("static_mask must be an adjacent file, not a symlink.")
+
+    if path.exists() and not path.is_file():
+        raise ValueError("static_mask must be a regular NumPy file.")
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o666)
+
+    return open(path, mode, opener=opener)
 
 
 def _native_geometry(value):
@@ -197,6 +212,13 @@ class PIVSettings:
 
     def validate(self):
         """Check pass geometry and physical scales, including after edits."""
+        suffix = self.save_folder_suffix
+        if (
+            not isinstance(suffix, str)
+            or suffix in (".", "..")
+            or any(char in suffix for char in ("/", "\\", ":", "\0"))
+        ):
+            raise ValueError("save_folder_suffix must be a single folder label.")
         for name in ("dt", "scaling_factor"):
             value = getattr(self, name)
             if (
@@ -255,7 +277,8 @@ class PIVSettings:
 
         if self.static_mask is not None:
             mask_path = path.with_suffix(".mask.npy")
-            np.save(mask_path, self.static_mask, allow_pickle=False)
+            with _open_mask(mask_path, "wb") as stream:
+                np.save(stream, self.static_mask, allow_pickle=False)
             data["static_mask"] = mask_path.name
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
@@ -288,5 +311,6 @@ class PIVSettings:
                 or (pathlib.Path(mask).name != mask)
             ):
                 raise ValueError("static_mask must name an adjacent .npy file.")
-            kwargs["static_mask"] = np.load(path.parent / mask, allow_pickle=False)
+            with _open_mask(path.parent / mask, "rb") as stream:
+                kwargs["static_mask"] = np.load(stream, allow_pickle=False)
         return cls(**kwargs)

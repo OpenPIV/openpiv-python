@@ -7,7 +7,8 @@ Created on Fri Oct  4 14:04:04 2019
 
 import pathlib
 import platform
-from dataclasses import replace
+from contextlib import suppress
+from copy import deepcopy
 from datetime import datetime, timezone
 from itertools import count
 from typing import Optional
@@ -351,32 +352,38 @@ def _run_metadata(settings):
 
 def piv(settings: "PIVSettings") -> pathlib.Path:
     """Run a batch and return its unique results directory with settings and metadata."""
-    # A validated snapshot also makes relative input paths reusable from another cwd.
-    settings = replace(
-        settings,
-        filepath_images=pathlib.Path(settings.filepath_images).absolute(),
-        save_path=pathlib.Path(settings.save_path).absolute(),
-    )
+    # Snapshot mutable settings once so the saved mask and worker inputs agree.
+    settings = deepcopy(settings)
+    settings.validate()
+    settings.filepath_images = pathlib.Path(settings.filepath_images).absolute()
+    settings.save_path = pathlib.Path(settings.save_path).absolute()
+    metadata = _run_metadata(settings)
     task = Multiprocesser(
         data_dir=settings.filepath_images,
         pattern_a=settings.frame_pattern_a,
         pattern_b=settings.frame_pattern_b,
     )
     save_path = _results_directory(settings)
-    settings.to_yaml(save_path / "settings.yaml")
-    metadata = _run_metadata(settings)
     metadata_path = save_path / "run_metadata.yaml"
-    metadata["status"] = "running"
-    metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False), encoding="utf-8")
-    try:
-        task.run(func=_PIVWorker(settings, save_path), n_cpus=settings.n_cpus)
-    except BaseException:
-        metadata["status"] = "failed"
-        raise
-    else:
-        metadata["status"] = "completed"
-    finally:
+
+    def write_status(status):
+        metadata["status"] = status
         metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False), encoding="utf-8")
+
+    try:
+        write_status("running")
+        settings.to_yaml(save_path / "settings.yaml")
+        task.run(func=_PIVWorker(settings, save_path), n_cpus=settings.n_cpus)
+        write_status("completed")
+    except BaseException as error:
+        try:
+            write_status("failed")
+        except Exception as status_error:
+            error.add_note(f"Could not record failed status: {status_error}")
+            # Remove only our own empty reservation. Keep any partial results.
+            with suppress(OSError):
+                save_path.rmdir()
+        raise
     return save_path
 
 
