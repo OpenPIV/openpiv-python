@@ -24,6 +24,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
 
+def _single_pass(frame_a, frame_b, window_size, overlap, search_area_size, dt, backend):
+    """Compute the shared image-coordinate field before shortcut-specific filtering."""
+    if not np.isfinite(dt) or dt == 0:
+        raise ValueError("dt must be finite and nonzero.")
+    u, v, s2n = pyprocess.extended_search_area_piv(
+        frame_a, frame_b,
+        window_size=window_size,
+        overlap=overlap,
+        search_area_size=search_area_size,
+        dt=dt,
+        backend=backend,
+    )
+    x, y = pyprocess.get_coordinates(frame_a.shape, search_area_size, overlap)
+    return x, y, u, v, s2n
+
+
 def simple_piv(im1, im2, window_size=32, overlap=16, search_area_size=32, 
                dt=1.0, plot=True, validation_method=None, s2n_thresh=1.3,
                backend="auto"):
@@ -43,7 +59,7 @@ def simple_piv(im1, im2, window_size=32, overlap=16, search_area_size=32,
     search_area_size : int, optional
         Size of the search area, default is 32 pixels
     dt : float, optional
-        Time interval between images, default is 1.0
+        Time interval between images. Returned velocities are pixels per unit time.
     plot : bool, optional
         Whether to display a quiver plot of the results, default is True
     validation_method : str, optional
@@ -71,27 +87,15 @@ def simple_piv(im1, im2, window_size=32, overlap=16, search_area_size=32,
         im1 = tools.imread(im1)
         im2 = tools.imread(im2)
 
-    # Perform PIV analysis
-    u, v, s2n = pyprocess.extended_search_area_piv(
-        im1.astype(np.int32), im2.astype(np.int32), 
-        window_size=window_size,
-        overlap=overlap, 
-        search_area_size=search_area_size,
-        backend=backend,
-    )
-    
-    # Get coordinates
-    x, y = pyprocess.get_coordinates(
-        image_size=im1.shape,
-        search_area_size=search_area_size, 
-        overlap=overlap
+    x, y, u, v, s2n = _single_pass(
+        im1, im2, window_size, overlap, search_area_size, dt, backend
     )
 
     # Validate vectors if requested
     if validation_method == 'sig2noise':
         valid = s2n > s2n_thresh
     elif validation_method == 'global_std':
-        valid = validation.global_std(u, v)
+        valid = ~validation.global_std(u, v)
     else:
         # Default validation using bottom 5% of s2n values
         valid = s2n > np.percentile(s2n, 5)
@@ -221,7 +225,7 @@ def process_pair(frame_a, frame_b, window_size=32, overlap=16,
     search_area_size : int, optional
         Size of the search area, default is 32 pixels
     dt : float, optional
-        Time interval between images, default is 1.0
+        Time interval between images. Returned velocities are pixels per unit time.
     validation_method : str, optional
         Method for validation: 'sig2noise', 'global_std', or None
     s2n_threshold : float, optional
@@ -248,27 +252,15 @@ def process_pair(frame_a, frame_b, window_size=32, overlap=16,
     mask : 2d np.ndarray
         Mask of invalid vectors
     """
-    # Perform PIV analysis
-    u, v, s2n = pyprocess.extended_search_area_piv(
-        frame_a.astype(np.int32), frame_b.astype(np.int32), 
-        window_size=window_size,
-        overlap=overlap, 
-        search_area_size=search_area_size,
-        backend=backend,
-    )
-    
-    # Get coordinates
-    x, y = pyprocess.get_coordinates(
-        image_size=frame_a.shape,
-        search_area_size=search_area_size, 
-        overlap=overlap
+    x, y, u, v, s2n = _single_pass(
+        frame_a, frame_b, window_size, overlap, search_area_size, dt, backend
     )
 
     # Validate vectors
     if validation_method == 'sig2noise':
         mask = s2n < s2n_threshold
     elif validation_method == 'global_std':
-        mask = ~validation.global_std(u, v)
+        mask = validation.global_std(u, v)
     else:
         mask = np.zeros_like(u, dtype=bool)
     

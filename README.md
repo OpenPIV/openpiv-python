@@ -174,7 +174,11 @@ with `windef.piv(settings)` also applies the time interval and spatial scaling.
 The `piv.simple_piv` and `piv.process_pair` shortcuts remain available for
 single-pass analysis with an optional extended search area. They return
 signal-to-noise values and invalid-vector flags, respectively, as their
-fifth output. The `windef.simple_multipass` and `windef.multigrid_windef`
+fifth output. Both shortcuts now divide displacement by `dt` exactly once.
+If you previously divided their results by `dt` manually, remove that step.
+Both accept floating-point images without discarding fractional intensities.
+
+The `windef.simple_multipass` and `windef.multigrid_windef`
 functions use the shared processor.
 
 ---
