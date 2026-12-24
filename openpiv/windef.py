@@ -786,7 +786,9 @@ def multipass_img_deform(
         show_plots = settings.show_all_plots
     if show_plots:
         _plots.compare_fields(
-            "Interpolated displacement", (x_old, y_old, u_old, -v_old), (x_int, y_int, u_pre, -v_pre)
+            "Interpolated displacement",
+            (x_old, y_old, u_old, v_old),
+            (x_int, y_int, u_pre, v_pre),
         )
         old_frame_a, old_frame_b = frame_a, frame_b
 

@@ -152,3 +152,44 @@ def test_signal_to_noise_flags_preserve_masked_data(show):
     expected = np.zeros_like(mask)
     expected[1, 1] = True
     np.testing.assert_array_equal(np.ma.getdata(flags), expected)
+
+
+def test_image_diagnostics_draw_downward_motion_consistently(images, tmp_path):
+    """A positive row displacement must point down on every image grid."""
+    from matplotlib.quiver import Quiver
+
+    a, _ = images
+    b = np.roll(a, 2, axis=0)
+    settings = windef.Settings(
+        save_path=tmp_path, num_iterations=2, show_all_plots=True
+    )
+    with patch.object(windef, "prepare_images", return_value=(a, b, None)):
+        windef.piv(settings)
+
+    comparisons = 0
+    for number in plt.get_fignums():
+        fig = plt.figure(number)
+        for ax in fig.axes:
+            fields = [artist for artist in ax.collections if isinstance(artist, Quiver)]
+            if not fields:
+                continue
+            comparisons += len(fields) == 2
+            fig.canvas.draw()
+            assert ax.yaxis_inverted()
+            for arrows in fields:
+                # Quiver paths are relative to the arrow tail in display coordinates.
+                vertical = arrows.get_paths()[0].vertices[:, 1]
+                assert vertical.min() < -abs(vertical.max()), ax.get_title()
+    assert comparisons == 2  # interpolation and outlier replacement
+
+
+def test_diagnostic_histogram_ignores_nonfinite_values():
+    velocity = np.ones((4, 4))
+    s2n = np.full_like(velocity, 2.0)
+    s2n[0] = [0.1, np.inf, np.nan, 0.0]
+    settings = windef.Settings()
+    expected = validation.typical_validation(velocity, velocity, s2n, settings)
+    actual = validation.typical_validation(
+        velocity, velocity, s2n, settings, show_plots=True
+    )
+    np.testing.assert_array_equal(actual, expected)

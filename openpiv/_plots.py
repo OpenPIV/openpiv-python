@@ -36,12 +36,13 @@ def input_frames(frame_a, frame_b):
     plt.show()
 
 
-def _field(title, x, y, u, v, *, color=None, invert_v=False, show=True):
+def _field(title, x, y, u, v, *, color=None, show=True):
     _, ax = plt.subplots()
+    # Use data coordinates so arrows follow the inverted image y-axis.
     if color is None:
-        ax.quiver(x, y, u, v, np.hypot(u, v))
+        ax.quiver(x, y, u, v, np.hypot(u, v), angles="xy")
     else:
-        ax.quiver(x, y, u, -v if invert_v else v, color=color)
+        ax.quiver(x, y, u, v, color=color, angles="xy")
     ax.invert_yaxis()
     ax.set_aspect("equal")
     ax.set_title(title)
@@ -69,14 +70,13 @@ def filtered(iteration, x, y, u, v):
         u,
         v,
         color="b" if iteration == 1 else "r",
-        invert_v=True,
     )
 
 
 def compare_fields(title, before, after, *, show=False):
     _, ax = plt.subplots()
-    ax.quiver(*before, color="b")
-    ax.quiver(*after, color="r")
+    ax.quiver(*before, color="b", angles="xy")
+    ax.quiver(*after, color="r", angles="xy")
     ax.set_aspect("equal")
     ax.invert_yaxis()
     ax.set_title(title)
@@ -92,14 +92,14 @@ def difference(title, image, original):
 
 def before_validation(u, v):
     _, ax = plt.subplots()
-    ax.quiver(u, v, color="b")
+    ax.quiver(u, v, color="b", angles="xy")
     ax.invert_yaxis()
     ax.set_title("Before validation")
 
 
 def signal_to_noise(s2n):
     _, ax = plt.subplots()
-    ax.hist(s2n[s2n > 0], 31)
+    ax.hist(s2n[np.isfinite(s2n) & (s2n > 0)], 31)
     ax.set_title("Signal-to-noise ratio")
     plt.show()
 
