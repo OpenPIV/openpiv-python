@@ -77,11 +77,18 @@ jobs:
 
   macos-wheels:
     name: Build macOS Wheels (${{ matrix.target }})
-    runs-on: macos-latest
+    # Pin each arch to its own runner pool: macos-latest is arm64-only, so
+    # both matrix jobs queued on the same scarce pool and one timed out
+    # unacquired after 15m ("not acquired by Runner of type hosted").
+    runs-on: ${{ matrix.runs_on }}
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64, aarch64]
+        include:
+          - target: x86_64
+            runs_on: macos-13
+          - target: aarch64
+            runs_on: macos-14
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
