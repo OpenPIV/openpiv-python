@@ -23,7 +23,7 @@ from typing import Tuple
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy.ndimage import generic_filter
-import matplotlib.pyplot as plt
+from openpiv import _plots
 from openpiv.settings import PIVSettings
 
 from openpiv._backend import HAS_RUST, openpiv_rust, resolve_backend
@@ -385,8 +385,10 @@ def typical_validation(
     u: np.ndarray,
     v: np.ndarray,
     s2n: np.ndarray,
-    settings: "PIVSettings"
-    )->np.ndarray:
+    settings: "PIVSettings",
+    *,
+    show_plots: bool | None = None,
+) -> np.ndarray:
     """Comprehensive validation using multiple validation methods.
 
     This function applies a series of validation methods to identify outliers in
@@ -440,6 +442,9 @@ def typical_validation(
         - show_all_plots : bool
             Whether to display validation plots.
 
+    show_plots : bool, optional
+        Override the diagnostic setting for this call.
+
     Returns
     -------
     flag : np.ndarray
@@ -450,8 +455,7 @@ def typical_validation(
     -----
     - The function combines the results of multiple validation methods using
       logical OR operations.
-    - If settings.show_all_plots is True, the function will display plots showing
-      the vector field before and after each validation step.
+    - Optional diagnostics show the initial field and a signal-to-noise histogram when vectors fail that test.
 
     Examples
     --------
@@ -472,35 +476,13 @@ def typical_validation(
     >>> mask = typical_validation(u, v, s2n, settings)
     """
 
-    if settings.show_all_plots:
-        plt.figure()
-        plt.quiver(u,v,color='b')
-        plt.gca().invert_yaxis()
-        plt.title('Before (b) and global (m) local (k)')
+    if show_plots is None:
+        show_plots = settings.show_all_plots
+    if show_plots:
+        _plots.before_validation(u, v)
 
-    # flag = np.zeros(u.shape, dtype=bool)
-
-    # Global validation
     flag_g = global_val(u, v, settings.min_max_u_disp, settings.min_max_v_disp)
-
-    # u[flag_g] = np.ma.masked
-    # v[flag_g] = np.ma.masked
-
-    # if settings.show_all_plots:
-    #     plt.quiver(u, v, color='m')
-
-    flag_s = global_std(
-        u, v, std_threshold=settings.std_threshold
-    )
-
-    # u[flag_s] = np.ma.masked
-    # v[flag_s] = np.ma.masked
-
-    # print(f"std filter invalidated {sum(flag_s.flatten())} vectors")
-    # if settings.show_all_plots:
-    #     plt.quiver(u,v,color='k')
-
-
+    flag_s = global_std(u, v, std_threshold=settings.std_threshold)
     if settings.median_normalized:
         flag_m = local_norm_median_val(
             u,
@@ -519,32 +501,12 @@ def typical_validation(
             size=settings.median_size,
         )
 
-    # u[flag_m] = np.ma.masked
-    # v[flag_m] = np.ma.masked
-
-    # if settings.show_all_plots:
-    #     plt.quiver(u,v,color='r')
-
-    # print(f"median filter invalidated {sum(flag_m.flatten())} vectors")
     flag = flag_g | flag_m | flag_s
-
-
     if settings.sig2noise_validate:
         flag_s2n = sig2noise_val(s2n, settings.sig2noise_threshold)
-
-        # u[flag_s2n] = np.ma.masked
-        # v[flag_s2n] = np.ma.masked
-
-        # print(f"s2n filter invalidated {sum(flag_s2n.flatten())} vectors")
-        # if settings.show_all_plots:
-        #     plt.quiver(u,v,color='g')
-        #     plt.show()
-
-        if settings.show_all_plots and sum(flag_s2n.flatten()): # if not all NaN
-            plt.figure()
-            plt.hist( s2n[s2n>0], 31)
-            plt.show()
-
+        if show_plots and np.any(flag_s2n):
+            _plots.signal_to_noise(s2n)
+        # Masked addition preserves the stored flags underneath the image mask.
         flag += flag_s2n
 
     return flag

@@ -171,6 +171,14 @@ or `auto` for automatic selection. Coordinates and displacements are in pixels
 with positive y upward. True flags identify invalid vectors. Batch processing
 with `windef.piv(settings)` also applies the time interval and spatial scaling.
 
+`processor.process()` runs without reading files, creating figures or writing
+results, even when the settings came from a batch with plotting enabled.
+For batch runs, `save_plot` writes the final PNG, `show_plot` displays the
+final field, and `show_all_plots` enables intermediate diagnostics. To draw
+an existing field without displaying it, use `show=False` with
+`tools.display_vector_field()` or `tools.display_vector_field_from_arrays()`
+and save or close the returned figure yourself.
+
 The `piv.simple_piv` and `piv.process_pair` shortcuts remain available for
 single-pass analysis with an optional extended search area. They return
 signal-to-noise values and invalid-vector flags, respectively, as their
