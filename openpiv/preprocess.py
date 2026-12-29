@@ -506,14 +506,17 @@ def gen_lowpass_background(img_list, sigma = 3, resize = None):
         a mean of all low-passed images
 
     """
-    for img_file in img_list:
+    for index, img_file in enumerate(img_list):
         if resize is not None:
             img = normalize_array(imread(img_file)) * resize
         else:
             img = imread(img_file)
         img = gaussian_filter(img, sigma = sigma)
-        if img_file == img_list[0]:
-            background = img
+        if index == 0:
+            # Accumulate integer camera frames without wrapping at the sensor dtype limit.
+            background = (
+                img.astype(float) if np.issubdtype(img.dtype, np.integer) else img
+            )
         else:
             background += img
     return (background / len(img_list))
