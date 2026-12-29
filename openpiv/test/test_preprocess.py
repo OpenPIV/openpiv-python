@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from skimage import img_as_float
 from skimage.color import rgb2gray, rgba2rgb
-from imageio.v3 import imread
+from imageio.v3 import imread, imwrite
 import matplotlib.pyplot as plt
 from openpiv.preprocess import (
     dynamic_masking, mask_coordinates, prepare_mask_from_polygon,
@@ -387,6 +387,17 @@ def test_gen_min_background():
         finally:
             # Restore original imread
             openpiv.preprocess.imread = original_imread
+
+
+@pytest.mark.parametrize("dtype, scale", [(np.uint8, 1), (np.uint16, 256)])
+def test_lowpass_background_integer_mean(tmp_path, dtype, scale):
+    paths = [tmp_path / "a.tif", tmp_path / "b.tif"]
+    imwrite(paths[0], np.full((16, 16), 128 * scale, dtype=dtype))
+    imwrite(paths[1], np.full((16, 16), 192 * scale, dtype=dtype))
+
+    background = gen_lowpass_background(paths)
+
+    np.testing.assert_allclose(background, 160 * scale)
 
 
 def test_gen_lowpass_background():
