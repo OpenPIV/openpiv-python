@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import openpiv
-from openpiv import PIVResult, piv, tools, windef
+from openpiv import PIVResult, filters, piv, pyprocess, tools, validation, windef
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def synthetic_result():
         length_unit="pixels",
         time_unit="s",
         scaled=False,
-        metadata={"source": "unit-test"},
+        metadata={"source": "unit-test", "nested": {"tags": ["a", "b"]}},
     )
 
 
@@ -97,14 +97,15 @@ def test_masked_array_inputs_extract_image_mask_and_separate_flags():
     v = np.ma.array(np.full((2, 3), 2.0), mask=mask_v)
     flags_raw = np.array([[False, True, False], [False, False, False]])
     flags_ma = np.ma.array(flags_raw, mask=mask_u | mask_v)
-    meta = {"k": 1}
+    meta = {"k": 1, "nested": {"items": [1, 2]}}
 
     result = PIVResult(x=x, y=y, u=u, v=v, flags=flags_ma, metadata=meta)
     meta["k"] = 999
+    meta["nested"]["items"].append(3)
 
     assert result.shape == (2, 3)
     assert result.vector_unit == "pixels"
-    assert result.metadata == {"k": 1}
+    assert result.metadata == {"k": 1, "nested": {"items": [1, 2]}}
     assert not isinstance(result.u, np.ma.MaskedArray)
     assert not isinstance(result.flags, np.ma.MaskedArray)
     np.testing.assert_array_equal(result.image_mask, mask_u | mask_v)
@@ -115,6 +116,15 @@ def test_masked_array_inputs_extract_image_mask_and_separate_flags():
     np.testing.assert_array_equal(result.masked_u.mask, mask_u | mask_v)
     np.testing.assert_array_equal(result.masked_v.mask, mask_u | mask_v)
 
+    # Explicit image_mask is unioned with MaskedArray u/v masks rather than dropping them.
+    explicit_mask = np.array([[False, False, True], [False, False, False]])
+    combined = PIVResult(x=x, y=y, u=u, v=v, image_mask=explicit_mask)
+    expected_union = mask_u | mask_v | explicit_mask
+    np.testing.assert_array_equal(combined.image_mask, expected_union)
+    np.testing.assert_array_equal(combined.valid, ~expected_union)
+    with pytest.raises(ValueError, match="image_mask must have shape"):
+        PIVResult(x=x, y=y, u=u, v=v, image_mask=np.zeros((3, 3), dtype=bool))
+
 
 def test_copy_is_independent(synthetic_result):
     cloned = synthetic_result.copy()
@@ -123,12 +133,19 @@ def test_copy_is_independent(synthetic_result):
     cloned.image_mask[0, 0] = True
     cloned.s2n[0, 0] = -1.0
     cloned.metadata["source"] = "mutated"
+    cloned.metadata["nested"]["tags"].append("mutated")
+
+    converted = synthetic_result.to_velocity()
+    converted.metadata["nested"]["tags"].append("converted")
 
     assert synthetic_result.u[0, 0] == 2.0
     assert not synthetic_result.flags[0, 0]
     assert not synthetic_result.image_mask[0, 0]
     assert synthetic_result.s2n[0, 0] == 2.5
-    assert synthetic_result.metadata["source"] == "unit-test"
+    assert synthetic_result.metadata == {
+        "source": "unit-test",
+        "nested": {"tags": ["a", "b"]},
+    }
 
 
 def test_velocity_displacement_conversions_and_guards(synthetic_result):
@@ -144,22 +161,27 @@ def test_velocity_displacement_conversions_and_guards(synthetic_result):
     np.testing.assert_array_equal(synthetic_result.u, u_orig)
     np.testing.assert_array_equal(synthetic_result.v, v_orig)
 
-    # Idempotent with matching or omitted dt, rejects conflicting dt.
-    same = vel.to_velocity(dt=2.0, time_unit="ms")
-    assert same.vector_unit == "pixels/ms"
+    # Idempotent with matching or omitted dt/time_unit; rejects conflicting values.
+    same = vel.to_velocity(dt=2.0, time_unit="s")
+    assert same.vector_unit == "pixels/s"
     np.testing.assert_array_equal(same.u, vel.u)
     with pytest.raises(ValueError, match="already in velocity units"):
         vel.to_velocity(dt=5.0)
+    with pytest.raises(ValueError, match="already in velocity units"):
+        vel.to_velocity(time_unit="ms")
     with pytest.raises(ValueError, match="time_unit"):
         vel.to_velocity(time_unit="")
 
-    # Round-trip back to displacement and idempotence.
+    # Round-trip back to displacement and idempotence, then re-apply with new unit.
     disp = vel.to_displacement()
     assert disp.quantity == "displacement"
     assert disp.vector_unit == "pixels"
     np.testing.assert_allclose(disp.u, u_orig)
     np.testing.assert_allclose(disp.v, v_orig)
     np.testing.assert_allclose(disp.to_displacement().u, u_orig)
+    ms_vel = disp.to_velocity(dt=2000.0, time_unit="ms")
+    assert ms_vel.vector_unit == "pixels/ms"
+    np.testing.assert_allclose(ms_vel.u, u_orig / 2000.0)
 
 
 def test_scaling_conversions_and_guards(synthetic_result):
@@ -179,11 +201,14 @@ def test_scaling_conversions_and_guards(synthetic_result):
     np.testing.assert_allclose(scaled.v, v_orig / 4.0)
     np.testing.assert_array_equal(synthetic_result.x, x_orig)
 
-    relabeled = scaled.to_scaled(scaling_factor=4.0, length_unit="mm")
-    assert relabeled.length_unit == "mm"
-    np.testing.assert_array_equal(relabeled.x, scaled.x)
+    # Idempotent with matching scaling_factor/length_unit; rejects conflicting values.
+    same = scaled.to_scaled(scaling_factor=4.0, length_unit="m")
+    assert same.length_unit == "m"
+    np.testing.assert_array_equal(same.x, scaled.x)
     with pytest.raises(ValueError, match="already scaled"):
         scaled.to_scaled(scaling_factor=8.0)
+    with pytest.raises(ValueError, match="already scaled"):
+        scaled.to_scaled(length_unit="mm")
     with pytest.raises(ValueError, match="length_unit"):
         scaled.to_scaled(length_unit="")
 
@@ -195,6 +220,9 @@ def test_scaling_conversions_and_guards(synthetic_result):
     np.testing.assert_allclose(pixels.u, u_orig)
     np.testing.assert_allclose(pixels.v, v_orig)
     np.testing.assert_allclose(pixels.to_pixels().x, x_orig)
+    mm_scaled = pixels.to_scaled(scaling_factor=0.004, length_unit="mm")
+    assert mm_scaled.length_unit == "mm"
+    np.testing.assert_allclose(mm_scaled.x, x_orig / 0.004)
 
 
 def test_coordinate_conversions_preserve_alignment_and_readonly_inputs(synthetic_result):
@@ -250,9 +278,17 @@ def test_tuple_adapters_and_errors(synthetic_result):
     x, y, u, v, flags = synthetic_result.to_processor_tuple()
     assert isinstance(u, np.ma.MaskedArray)
     assert isinstance(v, np.ma.MaskedArray)
+    assert isinstance(flags, np.ma.MaskedArray)
     np.testing.assert_array_equal(u.mask, synthetic_result.image_mask)
     np.testing.assert_array_equal(v.mask, synthetic_result.image_mask)
-    np.testing.assert_array_equal(flags, synthetic_result.flags)
+    np.testing.assert_array_equal(flags.mask, synthetic_result.image_mask)
+    np.testing.assert_array_equal(np.ma.getdata(flags), synthetic_result.flags)
+
+    _, _, u_p, v_p, flags_p = synthetic_result.to_process_pair_tuple()
+    assert not isinstance(u_p, np.ma.MaskedArray)
+    assert not isinstance(v_p, np.ma.MaskedArray)
+    assert not isinstance(flags_p, np.ma.MaskedArray)
+    np.testing.assert_array_equal(flags_p, synthetic_result.flags)
 
     _, _, u_s, v_s, s2n = synthetic_result.to_simple_piv_tuple()
     assert not isinstance(u_s, np.ma.MaskedArray)
@@ -270,6 +306,7 @@ def test_tuple_adapters_and_errors(synthetic_result):
     )
     _, _, u_min, _, flags_min = minimal.to_processor_tuple()
     assert not isinstance(u_min, np.ma.MaskedArray)
+    assert not isinstance(flags_min, np.ma.MaskedArray)
     assert flags_min.dtype == bool and not flags_min.any()
     _, _, _, _, mask_min = minimal.to_tuple(fifth="image_mask")
     assert mask_min.dtype == bool and not mask_min.any()
@@ -313,10 +350,30 @@ def test_processor_process_result_matches_process_and_separates_fields(
         assert result.image_mask.any() and not result.image_mask.all()
         assert not np.any(result.flags & result.image_mask)
         assert isinstance(legacy[2], np.ma.MaskedArray)
+        assert isinstance(legacy[3], np.ma.MaskedArray)
+        assert isinstance(legacy[4], np.ma.MaskedArray)
         np.testing.assert_array_equal(legacy[2].mask, result.image_mask)
+        np.testing.assert_array_equal(legacy[3].mask, result.image_mask)
+        np.testing.assert_array_equal(legacy[4].mask, result.image_mask)
+        assert not np.any(legacy[2].data[result.image_mask])
+        assert not np.any(legacy[3].data[result.image_mask])
     else:
         assert result.image_mask is None
         assert not isinstance(legacy[2], np.ma.MaskedArray)
+        assert not isinstance(legacy[4], np.ma.MaskedArray)
+
+    # Independently assert legacy tuple contract (y upward, known (3, -2) px shift).
+    lx, ly, lu, lv, lflags = legacy
+    assert len(legacy) == 5
+    assert np.all(np.diff(lx, axis=1) > 0)
+    assert np.all(np.diff(ly, axis=0) < 0)
+    assert lflags.dtype == bool
+    usable = ~result.image_mask if with_mask else np.ones(result.shape, dtype=bool)
+    np.testing.assert_allclose(
+        [np.median(np.ma.getdata(lu)[usable]), np.median(np.ma.getdata(lv)[usable])],
+        [3.0, -2.0],
+        atol=0.15,
+    )
 
     for actual, expected in zip(result.to_processor_tuple(), legacy, strict=True):
         np.testing.assert_array_equal(
@@ -325,6 +382,29 @@ def test_processor_process_result_matches_process_and_separates_fields(
         np.testing.assert_array_equal(
             np.ma.getdata(actual), np.ma.getdata(expected)
         )
+
+
+@pytest.mark.parametrize("passes", [1, 2])
+def test_run_passes_does_not_flag_masked_missing_vectors(image_pair, passes):
+    a, b = image_pair
+    pair_mask = np.zeros_like(a, dtype=bool)
+    pair_mask[:64, :64] = True
+    masked_a = np.where(pair_mask, 0, a)
+    masked_b = np.where(pair_mask, 0, b)
+    settings = windef.Settings(
+        num_iterations=passes,
+        validation_first_pass=False,
+        replace_vectors=False,
+        smoothn=False,
+    )
+    _, _, _, _, raw_grid_mask, raw_flags, _ = windef.PIVProcessor(
+        settings
+    )._run_passes(masked_a, masked_b, pair_mask)
+    assert raw_grid_mask.any()
+    assert isinstance(raw_flags, np.ma.MaskedArray)
+    np.testing.assert_array_equal(raw_flags.mask, raw_grid_mask)
+    # Inspect raw underlying data before any np.ma.filled conversion.
+    assert not np.any(np.asarray(np.ma.getdata(raw_flags), dtype=bool) & raw_grid_mask)
 
 
 def test_processor_process_result_rectangular_and_no_s2n(image_pair):
@@ -338,6 +418,7 @@ def test_processor_process_result_rectangular_and_no_s2n(image_pair):
     result = windef.PIVProcessor(settings).process_result(*image_pair)
     assert result.shape[0] != result.shape[1]
     assert result.s2n is not None and result.s2n.shape == result.shape
+    assert np.all(np.isnan(result.s2n))
     assert result.flags is not None and result.flags.shape == result.shape
     np.testing.assert_allclose(
         [np.median(result.u), np.median(result.v)], [3.0, -2.0], atol=0.15
@@ -371,7 +452,9 @@ def test_processor_result_calibrated_save_matches_batch(
     plt.close(fig)
 
 
-def test_save_zeros_masked_velocities(synthetic_result, tmp_path):
+def test_save_zeros_masked_velocities_and_normalizes_image_coordinates(
+    synthetic_result, tmp_path
+):
     out = tmp_path / "masked.txt"
     synthetic_result.save(out)
     loaded = np.loadtxt(out)
@@ -386,10 +469,44 @@ def test_save_zeros_masked_velocities(synthetic_result, tmp_path):
     np.testing.assert_array_equal(loaded[:, 4], synthetic_result.flags.ravel())
     np.testing.assert_array_equal(loaded[:, 5], mask_flat)
 
+    # Image-coordinate results save in right-handed physical coordinates without mutating self.
+    image_result = synthetic_result.to_image_coordinates()
+    v_before = image_result.v.copy()
+    out_from_image = tmp_path / "from_image.txt"
+    image_result.save(out_from_image)
+    assert image_result.coordinates == "image"
+    np.testing.assert_array_equal(image_result.v, v_before)
+    np.testing.assert_array_equal(np.loadtxt(out_from_image), loaded)
+
 
 def test_simple_piv_and_process_pair_return_result_parity(image_pair):
-    simple_tuple = piv.simple_piv(*image_pair, dt=0.5, plot=False)
-    simple_res = piv.simple_piv(*image_pair, dt=0.5, plot=False, return_result=True)
+    a, b = image_pair
+    # Independent baseline directly from pyprocess / validation / filters / tools.
+    u_raw, v_raw, s2n_raw = pyprocess.extended_search_area_piv(
+        a, b, window_size=32, overlap=16, search_area_size=32, dt=0.5, backend="auto"
+    )
+    x_raw, y_raw = pyprocess.get_coordinates(a.shape, 32, 16)
+
+    valid_simple = s2n_raw > np.percentile(s2n_raw, 5)
+    u_s_ref, v_s_ref = u_raw.copy(), v_raw.copy()
+    if np.any(~valid_simple):
+        u_s_ref, v_s_ref = filters.replace_outliers(u_s_ref, v_s_ref, ~valid_simple)
+    x_s_ref, y_s_ref, u_s_ref, v_s_ref = tools.transform_coordinates(
+        x_raw.copy(), y_raw.copy(), u_s_ref, v_s_ref
+    )
+
+    simple_tuple = piv.simple_piv(a, b, dt=0.5, plot=False)
+    for actual, expected in zip(
+        simple_tuple, (x_s_ref, y_s_ref, u_s_ref, v_s_ref, s2n_raw), strict=True
+    ):
+        np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_allclose(
+        [np.median(simple_tuple[2]), np.median(simple_tuple[3])],
+        [6.0, -4.0],
+        atol=0.3,
+    )
+
+    simple_res = piv.simple_piv(a, b, dt=0.5, plot=False, return_result=True)
     assert isinstance(simple_res, PIVResult)
     assert simple_res.coordinates == "physical"
     assert simple_res.quantity == "velocity"
@@ -398,6 +515,7 @@ def test_simple_piv_and_process_pair_return_result_parity(image_pair):
     assert simple_res.vector_unit == "pixels/s"
     assert simple_res.image_mask is None
     assert simple_res.flags is not None and simple_res.flags.dtype == bool
+    np.testing.assert_array_equal(simple_res.flags, ~valid_simple)
     assert simple_res.s2n is not None
     for actual, expected in zip(
         simple_res.to_simple_piv_tuple(), simple_tuple, strict=True
@@ -405,14 +523,27 @@ def test_simple_piv_and_process_pair_return_result_parity(image_pair):
         np.testing.assert_array_equal(actual, expected)
 
     # Undoing dt recovers pixel displacement matching a dt=1.0 run.
-    unit_res = piv.simple_piv(*image_pair, dt=1.0, plot=False, return_result=True)
+    unit_res = piv.simple_piv(a, b, dt=1.0, plot=False, return_result=True)
     disp = simple_res.to_displacement()
     assert disp.quantity == "displacement"
     np.testing.assert_allclose(disp.u, unit_res.u, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(disp.v, unit_res.v, rtol=1e-12, atol=1e-12)
 
-    pair_tuple = piv.process_pair(*image_pair, dt=0.5, plot=False)
-    pair_res = piv.process_pair(*image_pair, dt=0.5, plot=False, return_result=True)
+    mask_pair_ref = validation.sig2noise_val(s2n_raw, threshold=1.3)
+    u_p_ref, v_p_ref = filters.replace_outliers(
+        u_raw.copy(), v_raw.copy(), mask_pair_ref, method="localmean", kernel_size=1
+    )
+    x_p_ref, y_p_ref, u_p_ref, v_p_ref = tools.transform_coordinates(
+        x_raw.copy(), y_raw.copy(), u_p_ref, v_p_ref
+    )
+
+    pair_tuple = piv.process_pair(a, b, dt=0.5, plot=False)
+    for actual, expected in zip(
+        pair_tuple, (x_p_ref, y_p_ref, u_p_ref, v_p_ref, mask_pair_ref), strict=True
+    ):
+        np.testing.assert_array_equal(actual, expected)
+
+    pair_res = piv.process_pair(a, b, dt=0.5, plot=False, return_result=True)
     assert isinstance(pair_res, PIVResult)
     assert pair_res.coordinates == "physical"
     assert pair_res.quantity == "velocity"

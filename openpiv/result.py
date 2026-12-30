@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import pathlib
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -109,11 +110,6 @@ class PIVResult:
 
         u_mask = _extract_array_mask(self.u)
         v_mask = _extract_array_mask(self.v)
-        if self.image_mask is None and (u_mask is not None or v_mask is not None):
-            if u_mask is not None and v_mask is not None:
-                self.image_mask = np.logical_or(u_mask, v_mask)
-            else:
-                self.image_mask = u_mask if u_mask is not None else v_mask
 
         self.x = np.asarray(np.ma.getdata(self.x))
         self.y = np.asarray(np.ma.getdata(self.y))
@@ -146,6 +142,14 @@ class PIVResult:
                     f"got {self.image_mask.shape}."
                 )
 
+        for arr_mask in (u_mask, v_mask):
+            if arr_mask is not None:
+                self.image_mask = (
+                    arr_mask.copy()
+                    if self.image_mask is None
+                    else np.logical_or(self.image_mask, arr_mask)
+                )
+
         if self.s2n is not None:
             self.s2n = np.asarray(np.ma.getdata(self.s2n), dtype=float)
             if self.s2n.shape != expected_shape:
@@ -153,7 +157,7 @@ class PIVResult:
                     f"s2n must have shape {expected_shape}, got {self.s2n.shape}."
                 )
 
-        self.metadata = dict(self.metadata)
+        self.metadata = copy.deepcopy(dict(self.metadata))
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -214,7 +218,7 @@ class PIVResult:
             length_unit=self.length_unit,
             time_unit=self.time_unit,
             scaled=self.scaled,
-            metadata=dict(self.metadata),
+            metadata=self.metadata,
         )
 
     def to_velocity(
@@ -224,7 +228,8 @@ class PIVResult:
         time_unit: str | None = None,
     ) -> PIVResult:
         """Return a new result with ``u`` and ``v`` expressed as velocity (divided by ``dt``)."""
-        effective_time_unit = self.time_unit if time_unit is None else time_unit
+        if time_unit is not None and (not isinstance(time_unit, str) or not time_unit):
+            raise ValueError("time_unit must be a non-empty string.")
         if self.quantity == "velocity":
             if dt is not None:
                 requested_dt = _validate_nonzero_real(dt, "dt")
@@ -233,14 +238,15 @@ class PIVResult:
                         "Result is already in velocity units; call to_displacement() "
                         "before applying a different dt."
                     )
-            out = self.copy()
-            if time_unit is not None:
-                if not isinstance(effective_time_unit, str) or not effective_time_unit:
-                    raise ValueError("time_unit must be a non-empty string.")
-                out.time_unit = effective_time_unit
-            return out
+            if time_unit is not None and time_unit != self.time_unit:
+                raise ValueError(
+                    "Result is already in velocity units; call to_displacement() "
+                    "before changing time_unit."
+                )
+            return self.copy()
 
         effective_dt = self.dt if dt is None else _validate_nonzero_real(dt, "dt")
+        effective_time_unit = self.time_unit if time_unit is None else time_unit
         return PIVResult(
             x=self.x.copy(),
             y=self.y.copy(),
@@ -256,7 +262,7 @@ class PIVResult:
             length_unit=self.length_unit,
             time_unit=effective_time_unit,
             scaled=self.scaled,
-            metadata=dict(self.metadata),
+            metadata=self.metadata,
         )
 
     def to_displacement(self) -> PIVResult:
@@ -278,7 +284,7 @@ class PIVResult:
             length_unit=self.length_unit,
             time_unit=self.time_unit,
             scaled=self.scaled,
-            metadata=dict(self.metadata),
+            metadata=self.metadata,
         )
 
     def to_scaled(
@@ -288,6 +294,10 @@ class PIVResult:
         length_unit: str | None = None,
     ) -> PIVResult:
         """Return a new result with uniform spatial scaling applied to ``x, y, u, v``."""
+        if length_unit is not None and (
+            not isinstance(length_unit, str) or not length_unit
+        ):
+            raise ValueError("length_unit must be a non-empty string.")
         if self.scaled:
             if scaling_factor is not None:
                 requested = _validate_nonzero_real(scaling_factor, "scaling_factor")
@@ -296,12 +306,12 @@ class PIVResult:
                         "Result is already scaled; call to_pixels() before applying "
                         "a different scaling_factor."
                     )
-            out = self.copy()
-            if length_unit is not None:
-                if not isinstance(length_unit, str) or not length_unit:
-                    raise ValueError("length_unit must be a non-empty string.")
-                out.length_unit = length_unit
-            return out
+            if length_unit is not None and length_unit != self.length_unit:
+                raise ValueError(
+                    "Result is already scaled; call to_pixels() before changing "
+                    "length_unit."
+                )
+            return self.copy()
 
         factor = (
             self.scaling_factor
@@ -331,7 +341,7 @@ class PIVResult:
             length_unit=effective_length_unit,
             time_unit=self.time_unit,
             scaled=True,
-            metadata=dict(self.metadata),
+            metadata=self.metadata,
         )
 
     def to_pixels(self) -> PIVResult:
@@ -353,13 +363,15 @@ class PIVResult:
             length_unit="pixels",
             time_unit=self.time_unit,
             scaled=False,
-            metadata=dict(self.metadata),
+            metadata=self.metadata,
         )
 
     def to_physical_coordinates(self) -> PIVResult:
         """Return a new result in right-handed physical coordinates (``y`` upward)."""
         if self.coordinates == "physical":
             return self.copy()
+        # tools.transform_coordinates only reverses y and negates v without
+        # reordering array rows, so flags, image_mask, and s2n remain aligned.
         x, y, u, v = tools.transform_coordinates(
             self.x.copy(), self.y.copy(), self.u.copy(), self.v.copy()
         )
@@ -378,13 +390,15 @@ class PIVResult:
             length_unit=self.length_unit,
             time_unit=self.time_unit,
             scaled=self.scaled,
-            metadata=dict(self.metadata),
+            metadata=self.metadata,
         )
 
     def to_image_coordinates(self) -> PIVResult:
         """Return a new result in image-array coordinates (``y`` downward)."""
         if self.coordinates == "image":
             return self.copy()
+        # tools.transform_coordinates only reverses y and negates v without
+        # reordering array rows, so flags, image_mask, and s2n remain aligned.
         x, y, u, v = tools.transform_coordinates(
             self.x.copy(), self.y.copy(), self.u.copy(), self.v.copy()
         )
@@ -403,7 +417,7 @@ class PIVResult:
             length_unit=self.length_unit,
             time_unit=self.time_unit,
             scaled=self.scaled,
-            metadata=dict(self.metadata),
+            metadata=self.metadata,
         )
 
     def calibrated(
@@ -440,7 +454,8 @@ class PIVResult:
             Selects the fifth element of the returned tuple, or ``None`` for a
             4-tuple ``(x, y, u, v)``. Default is ``"flags"``.
         apply_image_mask : bool, optional
-            When True and ``image_mask`` is present, wrap ``u`` and ``v`` as
+            When True and ``image_mask`` is present, wrap ``u``, ``v``, and
+            (when ``fifth == "flags"``) ``flags`` as
             :class:`numpy.ma.MaskedArray` masked by ``image_mask``, matching
             :meth:`openpiv.windef.PIVProcessor.process`.
         """
@@ -458,11 +473,13 @@ class PIVResult:
         if fifth is None:
             return (self.x, self.y, u, v)
         if fifth == "flags":
-            flags = (
+            flags: np.ndarray = (
                 np.zeros(self.shape, dtype=bool)
                 if self.flags is None
                 else self.flags
             )
+            if apply_image_mask and self.image_mask is not None:
+                flags = np.ma.array(flags, mask=self.image_mask)
             return (self.x, self.y, u, v, flags)
         if fifth == "s2n":
             if self.s2n is None:
@@ -505,17 +522,21 @@ class PIVResult:
         Delegates to :func:`openpiv.tools.save` with columns
         ``x, y, u, v, flags, mask`` so files remain compatible with
         :func:`openpiv.tools.display_vector_field` and ``numpy.loadtxt``.
+        Results in ``"image"`` coordinates are converted to right-handed
+        ``"physical"`` coordinates (``y`` upward) before saving without
+        mutating ``self``.
         """
-        u = self.masked_u if self.image_mask is not None else self.u
-        v = self.masked_v if self.image_mask is not None else self.v
+        out = self.to_physical_coordinates() if self.coordinates == "image" else self
+        u = out.masked_u if out.image_mask is not None else out.u
+        v = out.masked_v if out.image_mask is not None else out.v
         tools.save(
             filename,
-            self.x,
-            self.y,
+            out.x,
+            out.y,
             u,
             v,
-            self.flags,
-            self.image_mask,
+            out.flags,
+            out.image_mask,
             fmt=fmt,
             delimiter=delimiter,
         )
