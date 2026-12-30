@@ -35,6 +35,7 @@ from openpiv.pyprocess import (
     get_rect_coordinates,
 )
 from openpiv import settings as settings_io
+from openpiv.result import PIVResult
 from openpiv.settings import PIVSettings
 from openpiv.tools import Multiprocesser, transform_coordinates
 
@@ -149,6 +150,58 @@ class PIVProcessor:
     def __init__(self, settings: PIVSettings | None = None):
         self.settings = settings if settings is not None else PIVSettings()
 
+    def process_result(
+        self,
+        frame_a: np.ndarray,
+        frame_b: np.ndarray,
+        image_mask: np.ndarray | None = None,
+    ) -> PIVResult:
+        """Return a structured :class:`PIVResult` in pixels with y upward.
+
+        Separates invalid-vector ``flags``, sampled ``image_mask``, and final-pass
+        ``s2n`` values while recording ``dt``, ``scaling_factor``, coordinate
+        orientation (``"physical"``), and quantity (``"displacement"``).
+        Inputs are prepared images; display and file output options are ignored.
+        """
+        _check_frame_pair(frame_a, frame_b)
+        mask = _static_mask(self.settings, frame_a.shape)
+        if image_mask is not None:
+            image_mask = np.asarray(image_mask, dtype=bool)
+            if image_mask.shape != frame_a.shape:
+                raise ValueError("image_mask shape must match the prepared frames.")
+            mask = image_mask if mask is None else np.logical_or(mask, image_mask)
+        if mask is not None:
+            frame_a = np.where(mask, 0, frame_a)
+            frame_b = np.where(mask, 0, frame_b)
+        x, y, u, v, grid_mask, flags, s2n = self._run_passes(frame_a, frame_b, mask)
+        u = np.ma.fix_invalid(u, fill_value=0.0).filled(0.0)
+        v = np.ma.fix_invalid(v, fill_value=0.0).filled(0.0)
+        x, y, u, v = transform_coordinates(x, y, u, v)
+        last_pass = self.settings.num_iterations - 1
+        return PIVResult(
+            x=x,
+            y=y,
+            u=u,
+            v=v,
+            flags=np.asarray(np.ma.filled(flags, False), dtype=bool),
+            image_mask=grid_mask if mask is not None else None,
+            s2n=s2n,
+            coordinates="physical",
+            quantity="displacement",
+            dt=float(self.settings.dt),
+            scaling_factor=float(self.settings.scaling_factor),
+            length_unit="pixels",
+            time_unit="s",
+            scaled=False,
+            metadata={
+                "num_iterations": int(self.settings.num_iterations),
+                "window_size": self.settings.windowsizes[last_pass],
+                "overlap": self.settings.overlap[last_pass],
+                "backend": self.settings.backend,
+                "sig2noise_method": self.settings.sig2noise_method,
+            },
+        )
+
     def process(
         self,
         frame_a: np.ndarray,
@@ -164,24 +217,9 @@ class PIVProcessor:
         Masked u and v have zero underlying values. Flags indicate outliers.
         Display and file output options are ignored here.
         """
-        _check_frame_pair(frame_a, frame_b)
-        mask = _static_mask(self.settings, frame_a.shape)
-        if image_mask is not None:
-            image_mask = np.asarray(image_mask, dtype=bool)
-            if image_mask.shape != frame_a.shape:
-                raise ValueError("image_mask shape must match the prepared frames.")
-            mask = image_mask if mask is None else np.logical_or(mask, image_mask)
-        if mask is not None:
-            frame_a = np.where(mask, 0, frame_a)
-            frame_b = np.where(mask, 0, frame_b)
-        x, y, u, v, grid_mask, flags = self._run_passes(frame_a, frame_b, mask)
-        u = np.ma.fix_invalid(u, fill_value=0.0).filled(0.0)
-        v = np.ma.fix_invalid(v, fill_value=0.0).filled(0.0)
-        x, y, u, v = transform_coordinates(x, y, u, v)
-        if mask is not None:
-            u = np.ma.array(u, mask=grid_mask)
-            v = np.ma.array(v, mask=grid_mask)
-        return x, y, u, v, flags
+        return self.process_result(
+            frame_a, frame_b, image_mask=image_mask
+        ).to_processor_tuple()
 
     def _first_field(self, frame_a, frame_b, image_mask, diagnostics):
         settings = self.settings
@@ -212,7 +250,13 @@ class PIVProcessor:
             flags = np.zeros_like(u, dtype=bool)
 
         # Missing measurements remain invalid even when thresholds are disabled.
-        flags |= ~np.isfinite(u) | ~np.isfinite(v)
+        missing = (
+            ~np.isfinite(np.ma.getdata(u)) | ~np.isfinite(np.ma.getdata(v))
+        ) & ~grid_mask
+        flags = np.ma.masked_array(
+            np.asarray(np.ma.filled(flags, False), dtype=bool) | missing,
+            mask=grid_mask,
+        )
 
         if diagnostics is not None:
             diagnostics.validated(x, y, u, v)
@@ -239,16 +283,16 @@ class PIVProcessor:
         if diagnostics is not None:
             diagnostics.filtered(1, x, y, u, v)
 
-        return x, y, u, v, grid_mask, flags
+        return x, y, u, v, grid_mask, flags, s2n
 
     def _run_passes(self, frame_a, frame_b, image_mask, *, diagnostics=None):
         settings = self.settings
         settings.validate()
-        x, y, u, v, grid_mask, flags = self._first_field(
+        x, y, u, v, grid_mask, flags, s2n = self._first_field(
             frame_a, frame_b, image_mask, diagnostics
         )
         for i in range(1, settings.num_iterations):
-            x, y, u, v, grid_mask, flags = multipass_img_deform(
+            x, y, u, v, grid_mask, flags, s2n = multipass_img_deform(
                 frame_a,
                 frame_b,
                 i,
@@ -259,6 +303,7 @@ class PIVProcessor:
                 settings,
                 image_mask=image_mask,
                 show_plots=diagnostics is not None,
+                return_s2n=True,
             )
 
             # If the smoothing is active, we do it at each pass
@@ -276,7 +321,7 @@ class PIVProcessor:
             if diagnostics is not None:
                 diagnostics.filtered(i + 1, x, y, u, v)
 
-        return x, y, u, v, grid_mask, flags
+        return x, y, u, v, grid_mask, flags, s2n
 
 
 def process_image_pair(args, settings, save_path):
@@ -287,7 +332,7 @@ def process_image_pair(args, settings, save_path):
         _plots.input_frames(frame_a, frame_b)
 
     processor = PIVProcessor(settings)
-    x, y, u, v, grid_mask, flags = processor._run_passes(
+    x, y, u, v, grid_mask, flags, _s2n = processor._run_passes(
         frame_a, frame_b, image_mask,
         diagnostics=_plots if settings.show_all_plots else None,
     )
@@ -716,6 +761,7 @@ def multipass_img_deform(
     *,
     image_mask: np.ndarray | None = None,
     show_plots: bool | None = None,
+    return_s2n: bool = False,
 ):
     """
     Multi pass of the PIV evaluation.
@@ -959,8 +1005,14 @@ def multipass_img_deform(
     # validate in the multi-pass by default
     flags = validation.typical_validation(u, v, s2n, settings, show_plots=show_plots)
 
-    flags |= ~np.isfinite(u) | ~np.isfinite(v)
     usable = ~grid_mask
+    missing = (
+        ~np.isfinite(np.ma.getdata(u)) | ~np.isfinite(np.ma.getdata(v))
+    ) & usable
+    flags = np.ma.masked_array(
+        np.asarray(np.ma.filled(flags, False), dtype=bool) | missing,
+        mask=grid_mask,
+    )
     n_usable = np.count_nonzero(usable)
     n_invalid = np.count_nonzero(np.asarray(flags, dtype=bool) & usable)
     if n_usable and n_invalid == n_usable:
@@ -985,6 +1037,8 @@ def multipass_img_deform(
             "After outlier replacement", (x, y, u_pre, v_pre), (x, y, u, v), show=True
         )
 
+    if return_s2n:
+        return x, y, u, v, grid_mask, flags, s2n
     return x, y, u, v, grid_mask, flags
 
 

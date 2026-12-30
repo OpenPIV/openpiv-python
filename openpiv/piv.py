@@ -2,6 +2,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from openpiv import pyprocess, tools, validation, filters
+from openpiv.result import PIVResult
 from importlib.resources import files
 
 import matplotlib.animation as animation
@@ -44,7 +45,7 @@ def _single_pass(frame_a, frame_b, window_size, overlap, search_area_size, dt, b
 
 def simple_piv(im1, im2, window_size=32, overlap=16, search_area_size=32, 
                dt=1.0, plot=True, validation_method=None, s2n_thresh=1.3,
-               backend="auto"):
+               backend="auto", *, return_result=False):
     """
     Simplified PIV analysis on a pair of images with optional validation.
 
@@ -70,6 +71,9 @@ def simple_piv(im1, im2, window_size=32, overlap=16, search_area_size=32,
         Signal-to-noise threshold for validation, default is 1.3
     backend : str, optional
         Backend to use: 'auto', 'rust', or 'scipy'. Default is 'auto'.
+    return_result : bool, optional
+        When True, return a :class:`openpiv.result.PIVResult` instead of the
+        legacy ``(x, y, u, v, s2n)`` tuple. Default is False.
 
     Returns
     -------
@@ -82,7 +86,8 @@ def simple_piv(im1, im2, window_size=32, overlap=16, search_area_size=32,
     v : 2d np.ndarray
         v velocity component
     s2n : 2d np.ndarray
-        signal-to-noise ratio for each vector
+        signal-to-noise ratio for each vector (or a :class:`PIVResult` when
+        ``return_result=True``)
     """
     # Load images if they are file paths
     if isinstance(im1, str):
@@ -118,7 +123,32 @@ def simple_piv(im1, im2, window_size=32, overlap=16, search_area_size=32,
     # Transform coordinates to match windef and tools.display_vector_field
     x, y, u, v = tools.transform_coordinates(x, y, u, v)
 
-    return x, y, u, v, s2n
+    result = PIVResult(
+        x=x,
+        y=y,
+        u=u,
+        v=v,
+        flags=~valid,
+        image_mask=None,
+        s2n=s2n,
+        coordinates="physical",
+        quantity="velocity",
+        dt=float(dt),
+        scaling_factor=1.0,
+        length_unit="pixels",
+        time_unit="s",
+        scaled=False,
+        metadata={
+            "window_size": window_size,
+            "overlap": overlap,
+            "search_area_size": window_size if search_area_size is None else search_area_size,
+            "validation_method": validation_method,
+            "backend": backend,
+        },
+    )
+    if return_result:
+        return result
+    return result.to_simple_piv_tuple()
 
 
 def piv_example(plot_animation=True, plot_quiver=True):
@@ -208,7 +238,8 @@ def piv_example(plot_animation=True, plot_quiver=True):
 def process_pair(frame_a, frame_b, window_size=32, overlap=16, 
                 search_area_size=32, dt=1.0, validation_method='sig2noise',
                 s2n_threshold=1.3, filter_method='localmean', 
-                filter_kernel_size=1, plot=False, backend="auto"):
+                filter_kernel_size=1, plot=False, backend="auto",
+                *, return_result=False):
     """
     Complete PIV processing workflow for a single image pair.
     
@@ -240,6 +271,9 @@ def process_pair(frame_a, frame_b, window_size=32, overlap=16,
         Whether to display a quiver plot of the results, default is False
     backend : str, optional
         Backend to use: 'auto', 'rust', or 'scipy'. Default is 'auto'.
+    return_result : bool, optional
+        When True, return a :class:`openpiv.result.PIVResult` instead of the
+        legacy ``(x, y, u, v, mask)`` tuple. Default is False.
         
     Returns
     -------
@@ -252,7 +286,8 @@ def process_pair(frame_a, frame_b, window_size=32, overlap=16,
     v : 2d np.ndarray
         v velocity component
     mask : 2d np.ndarray
-        Mask of invalid vectors
+        Mask of invalid vectors (or a :class:`PIVResult` when
+        ``return_result=True``)
     """
     x, y, u, v, s2n = _single_pass(
         frame_a, frame_b, window_size, overlap, search_area_size, dt, backend
@@ -285,5 +320,31 @@ def process_pair(frame_a, frame_b, window_size=32, overlap=16,
     
     # Transform coordinates
     x, y, u, v = tools.transform_coordinates(x, y, u, v)
-    
-    return x, y, u, v, mask
+
+    result = PIVResult(
+        x=x,
+        y=y,
+        u=u,
+        v=v,
+        flags=mask,
+        image_mask=None,
+        s2n=s2n,
+        coordinates="physical",
+        quantity="velocity",
+        dt=float(dt),
+        scaling_factor=1.0,
+        length_unit="pixels",
+        time_unit="s",
+        scaled=False,
+        metadata={
+            "window_size": window_size,
+            "overlap": overlap,
+            "search_area_size": window_size if search_area_size is None else search_area_size,
+            "validation_method": validation_method,
+            "filter_method": filter_method,
+            "backend": backend,
+        },
+    )
+    if return_result:
+        return result
+    return result.to_process_pair_tuple()
